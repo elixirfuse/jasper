@@ -105,6 +105,12 @@ window.__TAURI__ = {
       return new Promise((resolve, reject) => {
         setTimeout(() => {
           switch (cmd) {
+            case 'get_restricted_mode':
+              resolve(false);
+              break;
+            case 'list_plugin_statuses':
+              resolve({ 'my-plugin': { trust_status: 'trusted', main_hash: 'abc' } });
+              break;
             case 'list_plugins':
               resolve(JSON.parse(JSON.stringify(_stubPlugins)));
               break;

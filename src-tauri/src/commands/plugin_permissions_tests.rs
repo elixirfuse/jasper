@@ -30,7 +30,7 @@ fn only_the_labelled_buttons_grant() {
 #[test]
 fn a_claimed_id_counts_only_if_trusted_in_this_vault() {
     let mut cfg = GlobalConfig::default();
-    cfg.trusted_plugins
+    cfg.approved_plugins
         .entry("v1".into())
         .or_default()
         .insert("git".into());

@@ -56,16 +56,19 @@ async function _installFromCatalog(entry, update) {
   const msg = update
     ? I18n.t('settings.community_plugins.update_confirm', { name: entry.name, current: update.current, latest: update.latest })
     : I18n.t('settings.community_plugins.catalog_install_confirm', { name: entry.name, author: entry.author || '?', repo: entry.repo });
-  if (!(await window.confirm(msg))) return false;
+  const vaultId = state.activeVaultId;
+  if (!vaultId || !(await window.confirm(msg)) || state.activeVaultId !== vaultId) return false;
   try {
     // Fields of the installed manifest plus `compat` (plugin_catalog.rs).
     const manifest = await api.pluginCatalogInstall(entry.id, entry.repo);
-    const vaultId = state.activeVaultId;
+    if (state.activeVaultId !== vaultId) return false;
     const wasEnabled = _communityEnabledSet.has(manifest.id);
-    if (vaultId && (!update || wasEnabled)) {
+    if (!update || wasEnabled) {
       // Files are on disk but nothing has run yet: trust is what lets main.js
       // execute, and the native dialog behind this call is the consent.
-      if ((await api.trustPlugin(vaultId, manifest.id, manifest.main_hash)) !== true) {
+      const accepted = await api.trustPlugin(vaultId, manifest.id, manifest.main_hash);
+      if (state.activeVaultId !== vaultId) return false;
+      if (accepted !== true) {
         // A declined fresh install is removed. A declined update keeps the new
         // files untrusted, so the plugin stays off until re-enabled.
         if (!update) await api.uninstallPlugin(manifest.id);

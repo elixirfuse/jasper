@@ -10,7 +10,7 @@
      nothing discovered under .jasper/plugins/ bypasses the gate below.
    - Community plugins (user-installed under .jasper/plugins/) require
      PER-DEVICE trust recorded in the global app config (jasper.json's
-     trusted_plugins map, keyed by vault id → trusted plugin ids). The
+     approved_plugins map, keyed by vault id → trusted plugin ids). The
      synced .jasper/community-plugins.json enable-state alone does NOT
      trigger a load: _bootPlugins (main.js) checks is_plugin_trusted
      before evaluating a community plugin's main.js. A plugin not yet
@@ -266,7 +266,11 @@ async function _loadOnePluginInner(id, dir, app, gen) {
 
     // 2. Isolated Web Worker runtime for Jasper-native plugins declaring
     //    `manifest.jasper.runtime === "worker"`. No window, document, or __TAURI__.
-    if (manifest?.jasper?.runtime === 'worker' && typeof window.__jasperLaunchWorkerPlugin === 'function') {
+    if (manifest?.jasper?.runtime === 'worker') {
+      // Approval for an isolated worker never permits running in the page.
+      if (typeof window.__jasperLaunchWorkerPlugin !== 'function') {
+        throw new Error('The isolated plugin runtime is unavailable.');
+      }
       stage = 'onload';
       _pluginAbsDirs.set(id, dir);
       const workerManifest = { ...manifest, id, dir: _vaultRelativePluginDir(app, id) };

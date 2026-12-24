@@ -50,7 +50,7 @@ pub struct PermissionItem {
 pub struct PermissionReport {
     pub risk_level: RiskLevel,
     pub items: Vec<PermissionItem>,
-    pub requires_prompt: bool,
+    pub has_elevated_permissions: bool,
 }
 
 /// A shell, interpreter or AI agent. Asks the gate that decides this when the
@@ -534,11 +534,11 @@ pub fn analyze(manifest: &PluginManifest, main_js: &[u8], compat: &Compat) -> Pe
         .map(|i| i.severity)
         .max()
         .unwrap_or(RiskLevel::Low);
-    let requires_prompt = items.iter().any(|i| i.severity != RiskLevel::Low);
+    let has_elevated_permissions = items.iter().any(|i| i.severity != RiskLevel::Low);
     PermissionReport {
         risk_level,
         items,
-        requires_prompt,
+        has_elevated_permissions,
     }
 }
 

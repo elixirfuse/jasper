@@ -277,6 +277,8 @@ pub fn run() {
             commands::restore_file_snapshot,
             commands::clear_file_recovery,
             commands::set_core_plugins,
+            commands::get_restricted_mode,
+            commands::set_restricted_mode,
             commands::get_community_plugins,
             commands::set_community_plugins,
             commands::read_plugin_file,

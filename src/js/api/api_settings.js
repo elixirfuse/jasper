@@ -262,6 +262,17 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Restricted mode belongs to the device. Never read it from vaultConfig.
+  getRestrictedMode() {
+    return window.__TAURI__.core.invoke('get_restricted_mode')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  setRestrictedMode(vaultId, restricted) {
+    return window.__TAURI__.core.invoke('set_restricted_mode', { vaultId, restricted })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Return the active vault's community plugin enabled ids (a string
   // array). Rejects with NoVault when no vault is open.
   getCommunityPlugins() {

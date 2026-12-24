@@ -502,6 +502,8 @@ TRANSLATIONS["zh"] = {
   "settings.core_plugins.plugin_desc.workspaces": "保存和加载工作区布局",
   "settings.community_plugins.tab_render_failed": "此插件的设置页面出错，部分设置可能缺失。",
   "settings.community_plugins.restricted_label": "受限模式",
+  "settings.community_plugins.restricted_on": "此设备已为该仓库开启受限模式。Jasper 会阻止社区插件、插件启动的程序和自定义 CSS。",
+  "settings.community_plugins.unrestrict_btn": "关闭并重新加载",
   "settings.community_plugins.restricted_desc": "受限模式已关闭。开启此模式可禁用第三方插件。",
   "settings.community_plugins.restricted_btn": "开启并重新加载",
   "settings.community_plugins.community_label": "第三方插件",

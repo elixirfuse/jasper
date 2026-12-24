@@ -8,7 +8,7 @@
 //!   `workspace.json` (per-device layout), bookmarks, caches, recovery data, or
 //!   enable/trust state for code (`community-plugins.json`, `snippets.json`).
 //!   Copied community plugins therefore land DISABLED, and per-device trust
-//!   (`jasper.json` `trusted_plugins`, keyed by vault id) never covers the new
+//!   (`jasper.json` `approved_plugins`, keyed by vault id) never covers the new
 //!   vault's fresh id, so nothing copied runs until the user opts in there.
 //! - Symlinks are skipped, never followed (`symlink_metadata` at plan and copy
 //!   time). Dot-prefixed names (temp files) and Windows-hazard names skipped.

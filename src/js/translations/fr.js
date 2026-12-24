@@ -502,6 +502,8 @@ TRANSLATIONS["fr"] = {
   "settings.core_plugins.plugin_desc.workspaces": "Enregistrer et charger des configurations d'espace de travail",
   "settings.community_plugins.tab_render_failed": "La page de paramètres de ce module a rencontré une erreur. Certains paramètres peuvent manquer.",
   "settings.community_plugins.restricted_label": "Mode restreint",
+  "settings.community_plugins.restricted_on": "Le mode restreint est activé pour ce coffre sur cet appareil. Jasper bloque les extensions communautaires, les programmes lancés par ces extensions et le CSS personnalisé.",
+  "settings.community_plugins.unrestrict_btn": "Désactiver et recharger",
   "settings.community_plugins.restricted_desc": "Le mode restreint est désactivé. Activez-le pour désactiver les extensions de la communauté.",
   "settings.community_plugins.restricted_btn": "Activer et recharger",
   "settings.community_plugins.community_label": "Extensions de la communauté",

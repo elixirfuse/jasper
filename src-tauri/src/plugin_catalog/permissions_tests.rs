@@ -22,7 +22,7 @@ fn run(m: &PluginManifest, js: &str) -> PermissionReport {
 }
 
 #[test]
-fn clean_obsidian_plugin_with_doc_and_svg_urls_does_not_prompt() {
+fn clean_obsidian_plugin_with_doc_and_svg_urls_has_no_elevated_permissions() {
     let mut m = manifest("clean-notes", false);
     m.extra.insert(
         "authorUrl".into(),
@@ -36,7 +36,7 @@ fn clean_obsidian_plugin_with_doc_and_svg_urls_does_not_prompt() {
         const author = "https://my-blog.example.dev/author/";
     "#;
     let r = run(&m, js);
-    assert!(!r.requires_prompt, "{r:?}");
+    assert!(!r.has_elevated_permissions, "{r:?}");
     assert!(r.items.is_empty());
     assert_eq!(r.risk_level, RiskLevel::Low);
 }
@@ -47,14 +47,14 @@ fn single_permission_plugins_produce_one_item() {
         &manifest("vault-auth", false),
         "this.app.secretStorage.get('k')",
     );
-    assert!(r.requires_prompt);
+    assert!(r.has_elevated_permissions);
     assert_eq!(r.items.len(), 1);
     assert_eq!(r.items[0].id, "secrets");
     assert_eq!(r.items[0].icon, "key-round");
     assert_eq!(r.risk_level, RiskLevel::Medium);
 
     let d = run(&manifest("desk-only", true), "require('obsidian')");
-    assert!(d.requires_prompt);
+    assert!(d.has_elevated_permissions);
     assert_eq!(d.items.len(), 1);
     assert_eq!(d.items[0].id, "desktop_only");
     assert_eq!(d.items[0].icon, "monitor");
@@ -63,7 +63,7 @@ fn single_permission_plugins_produce_one_item() {
         &manifest("weather", false),
         r#"requestUrl({ url: "https://api.weather.example/v1" })"#,
     );
-    assert!(api.requires_prompt);
+    assert!(api.has_elevated_permissions);
     assert_eq!(api.items.len(), 1);
     assert_eq!(api.items[0].id, "external_domains");
     assert_eq!(api.items[0].details, vec!["api.weather.example"]);
@@ -107,7 +107,7 @@ fn multi_permission_report_sorts_high_before_medium_and_detects_tls_bypass() {
         this.app.secretStorage.set("tok", "x");
     "#;
     let r = run(&manifest("combo", true), js);
-    assert!(r.requires_prompt);
+    assert!(r.has_elevated_permissions);
     assert_eq!(r.risk_level, RiskLevel::High);
     let ids: Vec<&str> = r.items.iter().map(|i| i.id.as_str()).collect();
     assert!(ids.contains(&"shell"), "{ids:?}");
@@ -186,7 +186,7 @@ fn jasper_manifest_worker_and_permissions_are_classified() {
         },
     });
     let r = run(&m, "require('jasper');");
-    assert!(r.requires_prompt);
+    assert!(r.has_elevated_permissions);
     assert_eq!(r.risk_level, RiskLevel::High);
 
     let find = |id: &str| {
@@ -218,7 +218,7 @@ fn jasper_manifest_worker_and_permissions_are_classified() {
 }
 
 #[test]
-fn clean_worker_without_permissions_does_not_prompt() {
+fn clean_worker_without_permissions_has_no_elevated_permissions() {
     let mut m = manifest("clean-worker", false);
     m.jasper = Some(crate::plugins::JasperManifestMeta {
         api_version: "1".into(),
@@ -226,7 +226,7 @@ fn clean_worker_without_permissions_does_not_prompt() {
         permissions: Default::default(),
     });
     let r = run(&m, "require('jasper');");
-    assert!(!r.requires_prompt, "{r:?}");
+    assert!(!r.has_elevated_permissions, "{r:?}");
     assert_eq!(r.risk_level, RiskLevel::Low);
     assert_eq!(r.items.len(), 1);
     assert_eq!(r.items[0].id, "jasper_worker");
@@ -238,7 +238,7 @@ fn jasper_exec_call_without_child_process_triggers_programs() {
         &manifest("jasper-git", false),
         r#"const j = require("jasper"); j.exec.run("git", ["status"]);"#,
     );
-    assert!(r.requires_prompt);
+    assert!(r.has_elevated_permissions);
     assert_eq!(r.risk_level, RiskLevel::High);
     let prog = r.items.iter().find(|i| i.id == "programs").unwrap();
     assert!(prog.details.contains(&"git".to_owned()));

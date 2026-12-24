@@ -189,6 +189,9 @@ impl VaultSession {
         self.import.reset();
         self.export.reset();
         self.publish.reset();
+    }
+
+    pub(crate) fn reset_plugin_runtime(&self) {
         let old_net =
             std::mem::take(&mut *self.plugin_net.lock().unwrap_or_else(|e| e.into_inner()));
         old_net.streams.abort_all();

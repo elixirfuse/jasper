@@ -501,6 +501,8 @@ TRANSLATIONS["ru"] = {
   "settings.core_plugins.plugin_desc.workspaces": "Сохранять и восстанавливать расположения панелей и вкладок",
   "settings.community_plugins.tab_render_failed": "На странице настроек этого плагина произошла ошибка. Некоторые настройки могут отсутствовать.",
   "settings.community_plugins.restricted_label": "Безопасный режим",
+  "settings.community_plugins.restricted_on": "На этом устройстве для хранилища включён безопасный режим. Jasper блокирует сторонние плагины, запускаемые ими программы и пользовательские стили CSS.",
+  "settings.community_plugins.unrestrict_btn": "Выключить и перезагрузить",
   "settings.community_plugins.restricted_desc": "Безопасный режим отключён. Включите его, чтобы отключить все сторонние плагины.",
   "settings.community_plugins.restricted_btn": "Включить и перезагрузить",
   "settings.community_plugins.community_label": "Сторонние плагины",

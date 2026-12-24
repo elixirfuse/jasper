@@ -40,7 +40,7 @@ impl PluginPin {
     /// The pin for `plugin_id`, or `None` when the id is not trusted (or the
     /// entry is a legacy one without a code hash, which fails closed).
     pub fn stored(cfg: &GlobalConfig, vault_id: &str, plugin_id: &str) -> Option<Self> {
-        if !cfg.trusted_plugins.get(vault_id)?.contains(plugin_id) {
+        if cfg.restricted(vault_id) || !cfg.approved_plugins.get(vault_id)?.contains(plugin_id) {
             return None;
         }
         Some(Self {
@@ -58,7 +58,7 @@ impl PluginPin {
     }
 
     pub fn store(self, cfg: &mut GlobalConfig, vault_id: &str, plugin_id: &str) {
-        cfg.trusted_plugins
+        cfg.approved_plugins
             .entry(vault_id.to_owned())
             .or_default()
             .insert(plugin_id.to_owned());
@@ -78,7 +78,7 @@ impl PluginPin {
     }
 
     pub fn forget(cfg: &mut GlobalConfig, vault_id: &str, plugin_id: &str) {
-        if let Some(set) = cfg.trusted_plugins.get_mut(vault_id) {
+        if let Some(set) = cfg.approved_plugins.get_mut(vault_id) {
             set.remove(plugin_id);
         }
         if let Some(map) = cfg.trusted_plugin_hashes.get_mut(vault_id) {

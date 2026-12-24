@@ -145,7 +145,13 @@ pub struct GlobalConfig {
     #[serde(default)]
     pub legacy_appearance_migrated: bool,
 
-    /// Per-device trust store for community plugins (EH-0003 consent model).
+    /// Only the native, session-bound confirmation may add a vault here.
+    /// No decision on this device (including an older profile) means restricted.
+    #[serde(default)]
+    pub unrestricted_vaults: BTreeSet<String>,
+
+    /// Older `trusted_plugins` entries may have been granted silently. Only
+    /// approvals from the isolated review window populate `approved_plugins`.
     /// Keyed by vault id → set of trusted plugin ids. Lives in the global
     /// `jasper.json` (per-device, NOT synced with the vault), so a synced
     /// `.jasper/community-plugins.json` enable-state file alone cannot
@@ -155,7 +161,7 @@ pub struct GlobalConfig {
     /// from this check. `#[serde(default)]` keeps old configs round-tripping
     /// cleanly: a missing key reads as an empty map (default-deny).
     #[serde(default)]
-    pub trusted_plugins: BTreeMap<String, BTreeSet<String>>,
+    pub approved_plugins: BTreeMap<String, BTreeSet<String>>,
 
     /// TOFU SHA-256 digests of each trusted plugin's `main.js`, keyed by
     /// `vault_id -> plugin_id -> hex_sha256`. Prevents a synced vault from
@@ -274,7 +280,7 @@ pub struct WindowState {
 }
 
 #[cfg(test)]
-mod trusted_plugins_tests {
+mod approved_plugins_tests {
     use super::*;
 
     // Mirror the trust predicate/mutation the `is_plugin_trusted` /
@@ -282,12 +288,12 @@ mod trusted_plugins_tests {
     // the default-deny + per-vault-scoping consent semantics are covered
     // without a Tauri `State`/`AppHandle` harness.
     fn is_trusted(cfg: &GlobalConfig, vault: &str, plugin: &str) -> bool {
-        cfg.trusted_plugins
+        cfg.approved_plugins
             .get(vault)
             .is_some_and(|s| s.contains(plugin))
     }
     fn trust(cfg: &mut GlobalConfig, vault: &str, plugin: &str) {
-        cfg.trusted_plugins
+        cfg.approved_plugins
             .entry(vault.to_string())
             .or_default()
             .insert(plugin.to_string());
@@ -319,10 +325,10 @@ mod trusted_plugins_tests {
 
     #[test]
     fn missing_key_deserializes_to_empty_map() {
-        // An older config with no `trusted_plugins` key must round-trip as
+        // An older config with no `approved_plugins` key must round-trip as
         // default-deny (empty map), not fail to parse.
         let cfg: GlobalConfig = serde_json::from_str("{}").unwrap();
-        assert!(cfg.trusted_plugins.is_empty());
+        assert!(cfg.approved_plugins.is_empty());
         assert!(!is_trusted(&cfg, "vaultA", "com.example.plugin"));
     }
 

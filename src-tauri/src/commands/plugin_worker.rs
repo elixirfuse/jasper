@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use super::plugin_pin::{is_worker, permissions_digest, PluginPin};
-use super::plugins::read_plugin_manifest;
+use super::plugin_pin::{is_worker, PluginPin};
+use super::plugins::{read_plugin_main, read_plugin_manifest};
 use crate::plugins::JasperManifestPermissions;
 use crate::session::{Session, VaultSession};
 use crate::{GlobalConfig, VaultError};
@@ -22,9 +22,9 @@ fn approved_worker_permissions(
         ));
     };
     let manifest = read_plugin_manifest(root, plugin_id)?;
-    if permissions_digest(&manifest) != pinned.permissions {
+    if PluginPin::of(&read_plugin_main(root, plugin_id)?, &manifest) != pinned {
         return Err(VaultError::InvalidPath(
-            "plugin permissions changed since it was trusted".into(),
+            "plugin changed since it was trusted".into(),
         ));
     }
     if !is_worker(&manifest) {
@@ -43,7 +43,7 @@ pub async fn plugin_mint_worker_token(
     plugin_id: String,
 ) -> Result<String, VaultError> {
     super::helpers::blocking(move || {
-        let (vault_root, vault_id) = state.root_and_id().ok_or(VaultError::NoVault)?;
+        let (vault_root, vault_id) = super::restricted::unrestricted(&state)?;
         // Snapshot config so the lock isn't held across file IO.
         let cfg = state
             .config
@@ -51,6 +51,7 @@ pub async fn plugin_mint_worker_token(
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let permissions = approved_worker_permissions(&cfg, &vault_root, &vault_id, &plugin_id)?;
+        super::restricted::check_approval(&state, &cfg, &vault_id, &plugin_id)?;
         Ok(state.plugin_tokens().mint(&plugin_id, permissions))
     })
     .await
@@ -68,6 +69,8 @@ pub(super) fn resolve_worker_token(
     state: &VaultSession,
     worker_token: Option<&str>,
 ) -> Result<Option<crate::plugin_tokens::WorkerIdentity>, VaultError> {
+    // This covers HTTP, filesystem handles and processes, including page plugins.
+    super::restricted::unrestricted(state)?;
     let Some(tok) = worker_token else {
         return Ok(None);
     };
@@ -96,12 +99,16 @@ mod tests {
         write(text);
 
         let mut cfg = GlobalConfig::default();
+        cfg.unrestricted_vaults.insert("v1".into());
         assert!(approved_worker_permissions(&cfg, &root, "v1", "w").is_err());
         PluginPin::live(&root, "w")
             .unwrap()
             .store(&mut cfg, "v1", "w");
         let granted = approved_worker_permissions(&cfg, &root, "v1", "w").unwrap();
         assert_eq!(granted.exec, ["git"]);
+        std::fs::write(dir.join("main.js"), "2").unwrap();
+        assert!(approved_worker_permissions(&cfg, &root, "v1", "w").is_err());
+        std::fs::write(dir.join("main.js"), "1").unwrap();
 
         write(&text.replace("git", "bash"));
         assert!(approved_worker_permissions(&cfg, &root, "v1", "w").is_err());

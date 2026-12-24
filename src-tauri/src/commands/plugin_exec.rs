@@ -95,7 +95,7 @@ fn known_plugin_label(state: &VaultSession, vault_id: &str, claimed: Option<&str
     let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     claimed
         .filter(|id| {
-            cfg.trusted_plugins
+            cfg.approved_plugins
                 .get(vault_id)
                 .is_some_and(|set| set.contains(*id))
         })
@@ -198,7 +198,8 @@ pub async fn plugin_exec_spawn(
     plugin_id: Option<String>,
     worker_token: Option<String>,
 ) -> Result<ExecSpawnResponse, VaultError> {
-    let (vault_root, vault_id) = state.root_and_id().ok_or(VaultError::NoVault)?;
+    let (vault_root, vault_id) = super::restricted::unrestricted(&state)?;
+    let exec_session = state.plugin_exec();
     let worker = super::plugin_worker::resolve_worker_token(&state, worker_token.as_deref())?;
     validate_args(&req.args).map_err(VaultError::Io)?;
     let (req_prog, req_shell, req_cwd) = (req.program.clone(), req.shell, req.cwd.clone());
@@ -222,8 +223,6 @@ pub async fn plugin_exec_spawn(
         Some(w) => w.plugin_id.clone(),
         None => known_plugin_label(&state, &vault_id, plugin_id.as_deref()),
     };
-    let exec_session = state.plugin_exec();
-
     if !exec_session.can_spawn() {
         return Err(VaultError::Io("too many running plugin processes".into()));
     }
@@ -270,6 +269,11 @@ pub async fn plugin_exec_spawn(
                 dialog = dialog.parent(&win);
             }
             let answer = blocking(move || answer_of(&dialog.blocking_show_with_result())).await;
+            if !Arc::ptr_eq(&exec_session, &state.plugin_exec())
+                || super::restricted::unrestricted(&state)?.1 != vault_id
+            {
+                return Err(VaultError::NoVault);
+            }
             match answer {
                 ExecAnswer::No => {
                     exec_session.record_denial(&plugin, &canon_str);
@@ -300,7 +304,15 @@ pub async fn plugin_exec_spawn(
     let env = build_sanitized_env(req.env.as_ref());
     let timeout = clamp_timeout(req.timeout_ms);
     let (spawn_args, spawn_cwd, spawn_str) = (req.args.clone(), cwd.clone(), canon_str.clone());
+    let owner = state.clone();
+    let expected = Arc::clone(&exec_session);
     let mut child = blocking(move || {
+        // An approval dialog may have outlived the vault or a mode change.
+        if !Arc::ptr_eq(&expected, &owner.plugin_exec())
+            || super::restricted::unrestricted(&owner)?.1 != vault_id
+        {
+            return Err(VaultError::NoVault);
+        }
         let mut cmd = program_command(&program);
         cmd.args(&spawn_args)
             .current_dir(&spawn_cwd)

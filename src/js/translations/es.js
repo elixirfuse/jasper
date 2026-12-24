@@ -502,6 +502,8 @@ TRANSLATIONS["es"] = {
   "settings.core_plugins.plugin_desc.workspaces": "Guarde y cargue diseños de espacios de trabajo",
   "settings.community_plugins.tab_render_failed": "La página de ajustes de este complemento tuvo un error. Puede que falten algunos ajustes.",
   "settings.community_plugins.restricted_label": "Modo restringido",
+  "settings.community_plugins.restricted_on": "El modo restringido está activo para esta bóveda en este dispositivo. Jasper bloquea los complementos de la comunidad, los programas que ejecutan y el CSS personalizado.",
+  "settings.community_plugins.unrestrict_btn": "Desactivar y recargar",
   "settings.community_plugins.restricted_desc": "El modo restringido está desactivado. Actívelo para deshabilitar los complementos de la comunidad.",
   "settings.community_plugins.restricted_btn": "Activar y recargar",
   "settings.community_plugins.community_label": "Complementos de la comunidad",

@@ -59,7 +59,7 @@ permissions. Same-user processes are not told apart from the app.
 | Web permissions | [`nav_policy.rs`](../src-tauri/src/nav_policy.rs), [`lifecycle.rs`](../src-tauri/src/lifecycle.rs) | Camera, microphone, display capture, geolocation, notifications and sensors denied in every webview | `nav_policy` unit tests |
 | Web viewer reader fetch | [`webviewer.rs`](../src-tauri/src/webviewer.rs) | `http(s)` only; loopback, private, link-local, benchmarking (198.18/15) and reserved (240/4) addresses refused at DNS resolution, including IPv4 inside NAT64 and 6to4 addresses, so redirects and rebinding are covered; 5 MB cap; output sanitized, relative URLs made absolute against the page (never the app origin) | `webviewer` unit tests |
 | Deep links | [`deep_link.rs`](../src-tauri/src/deep_link.rs), [`commands/deep_link.rs`](../src-tauri/src/commands/deep_link.rs), [`core/deep_link.js`](../src/js/core/deep_link.js) | Four actions (`open`, `new`, `search`, and periodic `daily`/`weekly`/`monthly`/`quarterly`); writes, including creating a note with `new` and a missing periodic note, need confirmation; dot-prefixed paths unreachable; an absolute `path=` that names a network location (`\\\\host`, `//host`, `file:`) is refused before the filesystem is touched | `deep_link` unit tests, `deep-link-headless` |
-| Plugins | [`plugins/`](../src-tauri/src/plugins/), [`commands/plugins.rs`](../src-tauri/src/commands/plugins.rs), [`commands/plugin_trust.rs`](../src-tauri/src/commands/plugin_trust.rs), [`plugin_catalog/permissions.rs`](../src-tauri/src/plugin_catalog/permissions.rs), [`plugin_loader.js`](../src/js/plugins/plugin_loader.js) | Per-device consent with pinned `main.js` hash; elevated/unusual permissions and code changes require approval in an isolated Rust-owned `plugin-trust-*` review window (locked by `nav_policy.rs`, dedicated capability, CSPRNG token), clean Obsidian-only plugins trust quietly on first enable; folder name must equal id, real directories only | `plugins`, `plugin_catalog::permissions`, `plugin_trust`, `nav_policy` unit tests, `plugin-consent-headless`, `plugin-trust-prompt-headless` |
+| Plugins | [`plugins/`](../src-tauri/src/plugins/), [`commands/plugins.rs`](../src-tauri/src/commands/plugins.rs), [`commands/plugin_trust.rs`](../src-tauri/src/commands/plugin_trust.rs), [`plugin_catalog/permissions.rs`](../src-tauri/src/plugin_catalog/permissions.rs), [`plugin_loader.js`](../src/js/plugins/plugin_loader.js) | [Restricted Mode](../src-tauri/src/commands/restricted.rs) defaults on. Each plugin and change of code, runtime or permissions requires isolated approval. The folder name must equal id, real directories only | `restricted`, `plugins`, `plugin_catalog::permissions`, `plugin_trust`, `nav_policy` unit tests, `plugin-consent-headless`, `plugin-trust-prompt-headless` |
 | Plugin secrets (`app.secretStorage`) | [`keychain/plugin_secrets.rs`](../src-tauri/src/keychain/plugin_secrets.rs), [`commands/keychain.rs`](../src-tauri/src/commands/keychain.rs), [`obsidian/app.js`](../src/js/obsidian/app.js) | The only command that returns stored keychain values, `plugin_secrets_load`. The vault id comes from the calling window's Rust `Session`, and every name read is rebuilt as `plugin-secret.<vault id>.<id>` with `id` matching `[a-z0-9-]{1,64}`, so it cannot reach `import.*` or `sync.*` tokens, user-added Keychain entries or another vault's secrets. `keychain_set` refuses the `plugin-secret.` prefix (no cross-vault writes). Read only when a community plugin is about to load | `keychain::plugin_secrets` unit tests, `plugins-app-apis-headless` |
 | Theme and snippet CSS | see table in [section 1](#1-trust-boundaries) | `@import`, off-origin `url()` and `image-set()` targets rejected; names and targets are read as the CSS and URL parsers read them, escapes included ([`css/scan.rs`](../crates/jasper-ui/src/css/scan.rs), [`core/css_guard.js`](../src/js/core/css_guard.js)); CSP admits no remote style, image or font origin | `themes` unit tests, `themes-headless`, `css-guard` |
 | Paste and drag-drop | [`paste-handler.js`](../src/js/editor/paste-handler.js) | HTML becomes Markdown; vault URLs lose their token | `editor-headless` |
@@ -333,12 +333,11 @@ content first gains code execution. That is why the controls above matter.
   That keeps plugins from reaching services on your own network unseen; it does
   not stop a hostile plugin from sending data out.
 - **Plugins run with app privilege once consented.** Trust is pinned to a hash
-  of `main.js`. Elevated/unusual permissions and code changes require approval
+  of `main.js`. Every new plugin, code change or permission change requires approval
   in an isolated Rust-owned `plugin-trust-*` window (`commands/plugin_trust.rs`,
   `trust-prompt.html`, locked by `nav_policy.rs`, dedicated capability, CSPRNG
   token): an enabled plugin can call `trust_plugin`, but cannot answer for the
-  user. Clean Obsidian-only plugins trust quietly on first enable (static-gate
-  tradeoff documented in `docs/PLUGIN_PERMISSIONS.md`). A plugin that fetches remote code at runtime defeats the pin.
+  user. A plugin that fetches remote code at runtime defeats the pin.
   The loader's `require` is a compatibility layer, not a sandbox: it refuses
   `child_process`, `electron`, `net`, `http(s)`, `tls` and `vm`, gives `crypto`
   only a Web Crypto equivalent (below), and scopes `fs` to the vault, but
@@ -400,9 +399,10 @@ content first gains code execution. That is why the controls above matter.
   loads, that vault's plugin secret values stay in webview memory until every
   plugin unloads, readable by every trusted plugin in the vault. Values of the
   global Keychain entries, import tokens and sync passwords are never sent.
-- **There is no first-open vault-trust prompt.** A vault that ships themes,
-  snippets or plugins is not flagged on first open
-  ([VAULT.md §4](VAULT.md#4-security-comparison)).
+- **Restricted Mode defaults on.** Only the native prompt for the active
+  vault can turn it off. This pauses community plugins and custom CSS.
+  It does not sandbox code you approve after leaving Restricted Mode.
+  See [Plugin permissions](PLUGIN_PERMISSIONS.md#restricted-mode).
 - **The CLI daemon has no authentication token.** Any process running as the
   same user can drive the app. The Unix socket is set to `0600` just after
   bind. The Windows named pipe refuses remote clients and otherwise relies on

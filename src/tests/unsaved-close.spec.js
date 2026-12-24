@@ -120,10 +120,16 @@ test('without a file watcher the user is told, and an outside edit is not overwr
 // Two buttons that end the page without asking the window to close.
 test.describe('install an update, restricted mode', () => {
   test.beforeEach(({ page }) => page.evaluate(() => {
+    state.activeVaultId = 'vault-1';
     window.__log = [];
     window.reopenPopouts = () => window.__log.push('reopen');
     const inner = window.__TAURI__.core.invoke;
     window.__TAURI__.core.invoke = async (cmd, args) => {
+      if (cmd === 'get_restricted_mode') return false;
+      if (cmd === 'set_restricted_mode') {
+        window.__log.push([cmd, args.vaultId, args.restricted]);
+        return true;
+      }
       const out = await inner(cmd, args);
       if (/^(write_file|install_update|set_community_plugins)$/.test(cmd)) window.__log.push(cmd);
       return out;
@@ -260,7 +266,7 @@ test.describe('install an update, restricted mode', () => {
     ]);
     // Without the Tauri window API the page runs the quit handlers once more.
     expect((await page.evaluate(() => JSON.parse(sessionStorage.getItem('log')))).slice(0, 4))
-      .toEqual(['typed', 'write_file', 'set_community_plugins', 'quit handlers']);
+      .toEqual(['typed', 'write_file', ['set_restricted_mode', 'vault-1', true], 'quit handlers']);
   });
 
   test('restricted mode does nothing when the user keeps unsaved text', async ({ page }) => {

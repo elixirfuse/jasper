@@ -502,6 +502,8 @@ TRANSLATIONS["ko"] = {
   "settings.core_plugins.plugin_desc.workspaces": "작업 공간 레이아웃을 저장하고 불러옵니다",
   "settings.community_plugins.tab_render_failed": "이 플러그인의 설정 페이지에서 오류가 발생했습니다. 일부 설정이 누락되었을 수 있습니다.",
   "settings.community_plugins.restricted_label": "제한 모드",
+  "settings.community_plugins.restricted_on": "이 기기에서 이 보관함의 제한 모드가 켜져 있습니다. 커뮤니티 플러그인, 플러그인이 실행하는 프로그램 및 사용자 지정 CSS가 차단됩니다.",
+  "settings.community_plugins.unrestrict_btn": "끄고 다시 로드",
   "settings.community_plugins.restricted_desc": "제한 모드가 꺼져 있습니다. 커뮤니티 플러그인을 비활성화하려면 켜세요.",
   "settings.community_plugins.restricted_btn": "켜고 다시 로드",
   "settings.community_plugins.community_label": "커뮤니티 플러그인",

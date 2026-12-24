@@ -67,9 +67,9 @@ pub async fn keychain_delete(app: AppHandle, name: String) -> Result<(), Keychai
 }
 
 fn session_vault_id(session: &Session) -> Result<String, KeychainError> {
-    session
-        .active_vault_id()
-        .ok_or_else(|| KeychainError::Store("no vault is open".into()))
+    super::restricted::unrestricted(session)
+        .map(|(_, id)| id)
+        .map_err(|e| KeychainError::Store(e.to_string()))
 }
 
 /// Every plugin secret of the CALLING window's vault (`app.secretStorage`).

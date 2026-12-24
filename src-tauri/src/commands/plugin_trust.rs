@@ -1,8 +1,6 @@
 //! `trust_plugin`: let a community plugin's `main.js` run on this device.
 //!
-//! Clean Obsidian-only plugins are trusted without interrupting the user.
-//! Plugins with unusual, elevated, or potentially unsafe permissions — and
-//! already-trusted plugins whose `main.js` or declared permissions changed — open
+//! Every new approval, including a change of code or permissions, needs
 //! an isolated Rust-owned dialog window (`plugin-trust-*` loading static
 //! `trust-prompt.html`). Plugins share the main window's IPC, so the prompt
 //! lives in its own restricted webview with data and wording built in Rust and
@@ -44,6 +42,7 @@ static ACTIVE_PROMPT: Mutex<Option<ActivePrompt>> = Mutex::new(None);
 #[derive(Debug, Clone, Serialize)]
 pub struct TrustPromptPayload {
     pub token: String,
+    pub vault_path: String,
     pub plugin_name: String,
     pub plugin_id: String,
     pub plugin_version: String,
@@ -240,12 +239,23 @@ fn build_prompt_payload(
         });
     }
 
+    if items.is_empty() {
+        items.push(PermissionItem {
+            id: "page_access".into(),
+            icon: "shield-alert".into(),
+            severity: RiskLevel::Medium,
+            title: "Runs inside Jasper".into(),
+            summary: "This plugin can read and change your vault, access plugin secrets and contact the internet. Only approve code you trust.".into(),
+            details: Vec::new(), more_count: 0, note: None, full_access: false,
+        });
+    }
+
     if permissions_changed {
         // First: it is the reason for the question (the sort below is stable).
         items.insert(0, permissions_changed_item(manifest));
     }
 
-    if changed && !exec_grants.is_empty() {
+    if !exec_grants.is_empty() {
         let mut seen = BTreeSet::new();
         for program in exec_grants {
             let clean = permissions::sanitize_detail(program);
@@ -261,7 +271,7 @@ fn build_prompt_payload(
             icon: "terminal".to_owned(),
             severity: RiskLevel::High,
             title: "Kept program permissions".to_owned(),
-            summary: "Updating keeps your earlier permission for this plugin to run these \
+            summary: "Approving keeps your earlier permission for this plugin to run these \
                       programs. You can revoke them in Settings."
                 .to_owned(),
             details,
@@ -271,7 +281,7 @@ fn build_prompt_payload(
         });
     }
 
-    if changed && !connect.is_empty() {
+    if !connect.is_empty() {
         let mut seen = BTreeSet::new();
         for host in connect {
             let clean = permissions::sanitize_detail(host);
@@ -287,7 +297,7 @@ fn build_prompt_payload(
             icon: "globe-lock".to_owned(),
             severity: RiskLevel::Medium,
             title: "Kept connection permissions".to_owned(),
-            summary: "Updating keeps your earlier permission for this plugin to contact these \
+            summary: "Approving keeps your earlier permission for this plugin to contact these \
                       hosts. You can revoke them in Settings."
                 .to_owned(),
             details,
@@ -306,6 +316,7 @@ fn build_prompt_payload(
 
     TrustPromptPayload {
         token: String::new(),
+        vault_path: String::new(),
         plugin_name: shown(&manifest.name),
         plugin_id: shown(&manifest.id),
         plugin_version: shown(&manifest.version),
@@ -405,6 +416,13 @@ fn trust_with(
     };
     let io = |e: VaultError| SettingsError::Io(e.to_string());
 
+    if config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .restricted(vault_id)
+    {
+        return Err(SettingsError::Io("Restricted mode is on".into()));
+    }
     let root = open_root()?;
     let main = read_plugin_main(&root, plugin_id).map_err(io)?;
     let manifest = read_plugin_manifest(&root, plugin_id).map_err(io)?;
@@ -431,38 +449,41 @@ fn trust_with(
             exec_grants,
         )
     };
-    // Switching a trusted plugin off and on again grants nothing new.
+    // An exact, previously reviewed pin needs no second approval.
     if pinned.as_ref() == Some(&live) {
         return Ok(true);
     }
 
     let compat = compat::scan(&main, manifest.is_desktop_only);
     let report = permissions::analyze(&manifest, &main, &compat);
-    let changed = pinned.is_some();
-
-    if changed || report.requires_prompt {
-        let payload = build_prompt_payload(
-            &manifest,
-            &live,
-            pinned.as_ref(),
-            report.items,
-            &connect,
-            &exec_grants,
-            theme,
-        );
-        if !confirm(&payload) {
-            return Ok(false);
-        }
-        // The dialog can stay open for minutes: pin only what it described.
-        if open_root()? != root {
-            return Err(SettingsError::Io("the vault was switched".into()));
-        }
-        if PluginPin::live(&root, plugin_id).map_err(io)? != live {
-            return Err(SettingsError::Io("plugin changed since review".into()));
-        }
+    // The scanner informs the decision. It can never grant trust.
+    let mut payload = build_prompt_payload(
+        &manifest,
+        &live,
+        pinned.as_ref(),
+        report.items,
+        &connect,
+        &exec_grants,
+        theme,
+    );
+    payload.vault_path = single_line_display(&root.to_string_lossy());
+    if !confirm(&payload) {
+        return Ok(false);
+    }
+    // The dialog can stay open for minutes: pin only what it described.
+    if open_root()? != root {
+        return Err(SettingsError::Io("the vault was switched".into()));
+    }
+    if PluginPin::live(&root, plugin_id).map_err(io)? != live {
+        return Err(SettingsError::Io("plugin changed since review".into()));
     }
 
     let mut cfg = config.lock().unwrap_or_else(|e| e.into_inner());
+    if cfg.restricted(vault_id) || PluginPin::stored(&cfg, vault_id, plugin_id) != pinned {
+        return Err(SettingsError::Io(
+            "plugin policy changed during review".into(),
+        ));
+    }
     live.store(&mut cfg, vault_id, plugin_id);
     Ok(true)
 }
@@ -595,8 +616,7 @@ pub(crate) fn close_prompt_for_owner(app: &AppHandle, owner_label: &str) {
     }
 }
 
-/// Trust `plugin_id` in the open vault, opening the isolated permissions review
-/// window when elevated/unusual permissions are detected or `main.js` changed.
+/// Ask in the isolated review window for every new or changed plugin pin.
 /// `Ok(false)` when the user declines. Fails unless `expected_hash` is live.
 #[tauri::command]
 pub async fn trust_plugin(
@@ -621,9 +641,13 @@ pub async fn trust_plugin(
             theme_context(&cfg, &vcfg)
         };
         let owner_label = state.label.clone();
+        let token = state.session_token();
         let trusted = trust_with(
             &state.config,
-            || active_vault_for(&state, &vault_id),
+            || {
+                let root = active_vault_for(&state, &vault_id)?;
+                (state.session_token() == token).then_some(root)
+            },
             &vault_id,
             &plugin_id,
             expected_hash.as_deref(),

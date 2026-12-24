@@ -160,6 +160,7 @@ pub async fn plugin_catalog_install(
     id: String,
     repo: String,
 ) -> Result<CatalogInstall, VaultError> {
+    let (root, _) = super::restricted::unrestricted(&state)?;
     if !cat::is_valid_id(&id) || !cat::is_valid_repo(&repo) {
         return Err(VaultError::InvalidPath("invalid plugin id or repo".into()));
     }
@@ -173,7 +174,6 @@ pub async fn plugin_catalog_install(
         ));
     }
     let lists = kill_lists().await?;
-    let root = state.vault_root().ok_or(VaultError::NoVault)?;
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -219,6 +219,7 @@ pub async fn plugin_catalog_install(
         Err(e) => Err(e),
         Ok((compat, main_hash)) => {
             blocking(move || {
+                super::restricted::unrestricted(&state)?;
                 let trusted = trusted_ids_for_open_vault(&state);
                 jasper_job(&state, move |now| {
                     // The user may have switched vaults during the download.

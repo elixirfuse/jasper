@@ -207,14 +207,6 @@ pub async fn create_vault(
     // flushes this window's current vault, which must not be torn down by
     // another command underneath it.
     lifecycle(&app, move |app, app_state| {
-        if mode == CreateVaultMode::Overwrite {
-            let target = resolve_vault_target_child(&parent, &name)?;
-            if state.vault_root().is_some_and(|r| r == target) {
-                return Err(VaultError::InvalidPath(
-                    "cannot overwrite the currently open vault".into(),
-                ));
-            }
-        }
         // Snapshot existing paths (and resolve the copy source by id) under the
         // lock, then drop it before touching the filesystem (never hold the config
         // guard across fs/open work).
@@ -250,6 +242,28 @@ pub async fn create_vault(
             }
             None => None,
         };
+        if mode == CreateVaultMode::Overwrite {
+            let target = resolve_vault_target_child(&parent, &name)?;
+            if app_state
+                .all_sessions()
+                .iter()
+                .any(|s| s.vault_root().as_ref() == Some(&target))
+            {
+                return Err(VaultError::InvalidPath(
+                    "cannot overwrite an open vault".into(),
+                ));
+            }
+            // Persist before replacing any files. A failed open or a crash must
+            // not leave the new folder with the previous vault's approval.
+            check_vault_nesting(&target, existing.iter().map(String::as_str), true)
+                .map_err(VaultError::InvalidPath)?;
+            let previous =
+                config::resolve_vault(&state.config.lock().unwrap(), &target.to_string_lossy());
+            if let Some((id, _)) = previous {
+                state.config.lock().unwrap().reset_vault_approvals(&id);
+                config::persist(app, &state.config).map_err(|e| VaultError::Io(e.to_string()))?;
+            }
+        }
         let child = prepare_new_vault_dir_with_mode(
             &parent,
             &name,

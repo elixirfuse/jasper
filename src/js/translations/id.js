@@ -491,6 +491,8 @@ TRANSLATIONS["id"] = {
   "settings.core_plugins.plugin_desc.workspaces": "Simpan dan muat tata letak ruang kerja",
   "settings.community_plugins.tab_render_failed": "Halaman pengaturan plugin ini mengalami galat. Beberapa pengaturan mungkin tidak tampil.",
   "settings.community_plugins.restricted_label": "Mode terbatas",
+  "settings.community_plugins.restricted_on": "Mode terbatas aktif untuk brankas ini di perangkat ini. Jasper memblokir plugin komunitas, program yang dijalankan plugin, dan CSS kustom.",
+  "settings.community_plugins.unrestrict_btn": "Nonaktifkan dan muat ulang",
   "settings.community_plugins.restricted_desc": "Mode terbatas nonaktif. Aktifkan untuk menonaktifkan plugin komunitas.",
   "settings.community_plugins.restricted_btn": "Aktifkan dan muat ulang",
   "settings.community_plugins.community_label": "Plugin komunitas",

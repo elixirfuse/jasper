@@ -51,7 +51,7 @@ fn saved_for(state: &VaultSession, vault_id: &str) -> PluginPermissions {
 fn known_plugin(cfg: &GlobalConfig, vault_id: &str, claimed: Option<&str>) -> String {
     claimed
         .filter(|id| {
-            cfg.trusted_plugins
+            cfg.approved_plugins
                 .get(vault_id)
                 .is_some_and(|set| set.contains(*id))
         })

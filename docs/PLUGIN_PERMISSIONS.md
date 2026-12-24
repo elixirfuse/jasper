@@ -21,9 +21,8 @@ not code you can use yet.
 
 - A plugin runs only after you approve it, on this device, for this vault, for
   that exact version of its code and the permissions its manifest declares.
-- Clean Obsidian-only or permission-free worker plugins trust quietly on first
-  enable. Plugins with unusual, elevated, or declared permissions (and trusted
-  plugins whose `main.js` or declared permissions changed) open an isolated Rust-owned review window
+- Every first approval and every change to code, runtime or declared
+  permissions opens an isolated Rust-owned review window
   with an icon-driven breakdown of what was found. A plugin can ask for it but
   cannot click it or change its wording.
 - A plugin's `requestUrl` calls are listed in Settings and can be blocked. One
@@ -40,7 +39,7 @@ Each level includes the ones above it.
 | Level | What the plugin can do | How you allow it | State |
 |---|---|---|---|
 | **0. Off** | Nothing. Its files are on disk but its code never runs | Default, also for plugins that arrive through a synced vault | Built |
-| **1. Trusted** | Run inside Jasper's page: read and change the whole vault, call Jasper's own commands, connect to the internet | Trusted directly if clean; "Trust & Enable" in the isolated review window if elevated, declared, or changed | Built |
+| **1. Trusted** | Run inside Jasper's page: read and change the whole vault, call Jasper's own commands, connect to the internet | "Trust & Enable" in the isolated review window | Built |
 | **2. Connect, controlled** | Same as level 1, but the hosts it contacts are listed and can be blocked. Your own computer and local network always ask | Settings, and a native dialog for local addresses | Built |
 | **3. Run one program** | Start one named program, such as `git` | Native dialog: Allow Once, Always Allow, or Don't Allow | **Built** |
 | **4. Run anything** | Start a shell, an interpreter or an AI agent (`sh`, `node`, `python`, `claude`). **This is full access to your computer** | Same dialog, with a stronger full-access warning | **Built** |
@@ -57,6 +56,21 @@ Two more permissions are named in the design and refused in its first version:
 
 ## 3. How trust works today
 
+### Restricted Mode
+
+New vaults start in Restricted Mode. This also applies to temporary vaults
+and older profiles that have no local decision. Reading and editing notes
+still work. Jasper blocks community plugins, their code-block handlers,
+worker tokens, plugin program launches, plugin network requests, plugin
+secrets, community themes and CSS snippets.
+
+In **Settings > Community plugins**, choose **Turn off and reload**. Check
+the folder in the native confirmation. This allows previously approved
+plugins and CSS to run again. Each new plugin still needs separate approval.
+Turning Restricted Mode back on stops plugin processes and reloads the page
+without editing the vault's shared list. Disabling an individual plugin
+revokes its local approval and saved program and connection grants.
+
 ### The path of one approval
 
 ```
@@ -64,13 +78,12 @@ Settings toggle / Install / Re-trust          (or a plugin calling the command)
    |  api.trustPlugin(vaultId, id, expectedHash)      api/api_settings.js
    v
 trust_plugin                                  commands/plugin_trust.rs
-   1. is vaultId the vault open in this window?
+   1. is vaultId open in this window with Restricted Mode off?
    2. read main.js, hash it, compare with expectedHash
    3. read manifest.json; its id must equal the folder name
    4. already trusted with this code and these permissions?  -> true, no dialog
    5. scan permissions (plugin_catalog/permissions.rs + compat.rs + manifest.jasper)
-   6. clean & first trust -> pin directly; elevated/declared permissions, or code
-      or declared permissions changed -> open isolated plugin-trust-* window (trust-prompt.html, CSPRNG token)
+   6. ask in the isolated plugin-trust-* window (trust-prompt.html, CSPRNG token)
    7. after the answer: same vault? same main.js? same declared permissions?
    8. pin both in jasper.json (commands/plugin_pin.rs)
    v
@@ -110,7 +123,7 @@ manifest. A changed plugin does not run until you approve it again.
 | Step | What goes wrong without it |
 |---|---|
 | Isolated review window | Plugins share the main page and its command channel. Moving the prompt into a dedicated Rust-owned `plugin-trust-*` webview with a per-prompt CSPRNG token stops page script from clicking or rewording it |
-| Elevated-only gating (tradeoff) | Clean Obsidian-only and permission-free worker plugins trust quietly to reduce prompt fatigue. Because static analysis cannot catch runtime-built calls, an already-enabled plugin could still silently trust another clean-looking plugin via IPC — see Section 6 |
+| Approval for every plugin, including workers | Static analysis can miss calls constructed at runtime. The scan informs the user and cannot grant trust. |
 | Text built in Rust, names flattened to one short line | A plugin could reword the question, or fake extra lines through its own name |
 | `expectedHash` required | Trust would apply to whatever is on disk at that moment, not to what was reviewed |
 | Declared permissions pinned with the code | `manifest.json` syncs too. With unchanged code it could widen a worker's permissions, or drop `runtime: worker` and run in the app page with full access |
@@ -119,14 +132,13 @@ manifest. A changed plugin does not run until you approve it again.
 
 ### Where it is stored
 
-`jasper.json` in the app's config folder, under `trusted_plugins`,
-`trusted_plugin_hashes` and `trusted_plugin_permissions` (a digest; no entry
-means the manifest declared nothing), keyed by vault id and plugin id. Trust
-given before permissions were recorded is asked about once more, and only for
-plugins that declare some. It is **never** stored
-in the vault's `.jasper/` folder: that folder syncs, so another device could
-approve its own plugin. `.jasper/community-plugins.json` holds only the on/off
-list, and being on that list is not enough to run.
+The device's `jasper.json` records vault IDs in `unrestricted_vaults` only
+after native confirmation. It stores plugin approvals in `approved_plugins`,
+`trusted_plugin_hashes` and `trusted_plugin_permissions`, keyed by vault ID
+and plugin ID. Older `trusted_plugins` entries could have been approved
+silently and require a fresh review. The review lists any retained grants.
+The general settings command cannot write these fields. The vault's
+`.jasper/community-plugins.json` supplies only the enabled list.
 
 ## 4. Connections
 
@@ -301,11 +313,9 @@ A permission does not supply a missing module. Granting `run` gives a plugin
 
 Rules:
 
-1. Only the isolated Rust-owned `plugin-trust-*` review window (for elevated
-   or changed plugins) may grant trust, and only native Rust dialogs may grant
-   Level 2/3/4 connection, program, or outside-vault file-picker permissions.
-   Clean Obsidian-only and permission-free worker plugins trust quietly on
-   first enable. No other command may write a trust record or a grant.
+1. Only the isolated Rust-owned `plugin-trust-*` review window may grant
+   plugin trust. Only native Rust dialogs may turn off Restricted Mode or grant
+   connection, program, or outside-vault file-picker permissions.
 2. Treat a plugin id sent by the page as a claim. Use it for labels and for
    stopping the right processes, never as proof.
 3. Enable a plugin only when `trustPlugin` returns `=== true`.

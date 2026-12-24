@@ -63,6 +63,9 @@ fn is_theme_hash_trusted(cfg: &GlobalConfig, vault_id: &str, name: &str, hash: &
 #[tauri::command]
 pub async fn list_themes(state: Session) -> Result<Vec<ThemeManifest>, VaultError> {
     crate::commands::helpers::blocking(move || {
+        if super::restricted::unrestricted(&state).is_err() {
+            return Ok(Vec::new());
+        }
         let (vault_id, trusted_map) = {
             let vid = state.active_vault_id();
             let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
@@ -98,8 +101,8 @@ pub async fn list_themes(state: Session) -> Result<Vec<ThemeManifest>, VaultErro
 #[tauri::command]
 pub async fn trust_theme(app: AppHandle, state: Session, dir: String) -> Result<(), VaultError> {
     crate::commands::helpers::blocking(move || {
-        let vault_id = state.active_vault_id().ok_or(VaultError::NoVault)?;
-        let (theme_name, _, hash) = with_root(&state, |root| read_theme_css_checked(root, &dir))?;
+        let (root, vault_id) = super::restricted::unrestricted(&state)?;
+        let (theme_name, _, hash) = read_theme_css_checked(&root, &dir)?;
         {
             let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
             cfg.trusted_themes
@@ -126,8 +129,8 @@ pub async fn trust_theme(app: AppHandle, state: Session, dir: String) -> Result<
 #[tauri::command]
 pub async fn read_theme_css(state: Session, dir: String) -> Result<String, VaultError> {
     crate::commands::helpers::blocking(move || {
-        let vault_id = state.active_vault_id().ok_or(VaultError::NoVault)?;
-        let (theme_name, css, hash) = with_root(&state, |root| read_theme_css_checked(root, &dir))?;
+        let (root, vault_id) = super::restricted::unrestricted(&state)?;
+        let (theme_name, css, hash) = read_theme_css_checked(&root, &dir)?;
         let trusted = {
             let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
             is_theme_hash_trusted(&cfg, &vault_id, &theme_name, &hash)

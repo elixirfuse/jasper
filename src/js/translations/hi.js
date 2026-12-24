@@ -501,6 +501,8 @@ TRANSLATIONS["hi"] = {
   "settings.core_plugins.plugin_desc.workspaces": "कार्यक्षेत्र लेआउट सहेजें और लोड करें",
   "settings.community_plugins.tab_render_failed": "इस प्लगइन के सेटिंग्स पेज में त्रुटि हुई। कुछ सेटिंग्स गायब हो सकती हैं।",
   "settings.community_plugins.restricted_label": "प्रतिबंधित मोड",
+  "settings.community_plugins.restricted_on": "इस डिवाइस पर इस वॉल्ट के लिए प्रतिबंधित मोड चालू है। Jasper कम्युनिटी प्लगइन्स, उनके द्वारा चलाए गए प्रोग्राम और कस्टम CSS को रोकता है।",
+  "settings.community_plugins.unrestrict_btn": "बंद करें और फिर से लोड करें",
   "settings.community_plugins.restricted_desc": "प्रतिबंधित मोड बंद है। कम्युनिटी प्लगइन्स को अक्षम करने के लिए चालू करें।",
   "settings.community_plugins.restricted_btn": "चालू करें और पुनः लोड करें",
   "settings.community_plugins.community_label": "कम्युनिटी प्लगइन्स",

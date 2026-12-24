@@ -21,12 +21,13 @@ SETTINGS_PANELS['community-plugins'] = `
     <div class="settings-item">
       <div class="settings-item-info">
         <div class="settings-item-label" id="setting-community-restricted-lbl" data-i18n-text="settings.community_plugins.restricted_label">Restricted mode</div>
-        <div class="settings-item-desc" id="setting-community-restricted-desc" data-i18n-text="settings.community_plugins.restricted_desc">Restricted mode is off. Turn on to disable community plugins.</div>
+        <div class="settings-item-desc" id="setting-community-restricted-desc" data-i18n-text="settings.community_plugins.restricted_on">Restricted mode is on. Community plugins, plugin programs and custom CSS are blocked on this device.</div>
       </div>
       <div class="settings-item-control">
-        <button class="settings-btn" id="setting-community-restricted-btn" data-i18n-text="settings.community_plugins.restricted_btn" aria-labelledby="setting-community-restricted-lbl" aria-describedby="setting-community-restricted-desc">Turn on and reload</button>
+        <button class="settings-btn" id="setting-community-restricted-btn" disabled data-i18n-text="settings.community_plugins.unrestrict_btn" aria-describedby="setting-community-restricted-desc">Turn off and reload</button>
       </div>
     </div>
+    <div id="community-unrestricted" hidden>
     <div class="settings-item">
       <div class="settings-item-info">
         <div class="settings-item-label" id="setting-community-plugins-lbl" data-i18n-text="settings.community_plugins.community_label">Community plugins</div>
@@ -82,4 +83,57 @@ SETTINGS_PANELS['community-plugins'] = `
     <div class="settings-item-desc" data-i18n-text="settings.community_plugins.prog_note">Programs plugins have run or been allowed to run on this device. Shells and interpreters give full access to your computer.</div>
     <div id="plugin-programs-list"></div>
     <div id="plugin-programs-empty" class="settings-item-desc" hidden data-i18n-text="settings.community_plugins.prog_empty">No plugin has run any program on this device.</div>
+    </div>
   `;
+
+// Keep the controls hidden until the owning session confirms the mode.
+async function _initRestrictedMode(button, gen) {
+  const vaultId = state.activeVaultId;
+  const controls = $('community-unrestricted');
+  controls.hidden = true;
+  button.disabled = true;
+  let restricted;
+  try {
+    restricted = await api.getRestrictedMode();
+  } catch (err) {
+    if (typeof _routeError === 'function') _routeError(err);
+    return false;
+  }
+  if (gen !== _communityPanelRenderGen || !button.isConnected ||
+      !vaultId || state.activeVaultId !== vaultId || typeof restricted !== 'boolean') return false;
+  const setLabel = (el, key) => {
+    el.dataset.i18nText = 'settings.community_plugins.' + key;
+    el.textContent = I18n.t(el.dataset.i18nText);
+  };
+  setLabel($('setting-community-restricted-desc'), restricted ? 'restricted_on' : 'restricted_desc');
+  setLabel(button, restricted ? 'unrestrict_btn' : 'restricted_btn');
+  button.disabled = false;
+  button.dataset.bound = '1';
+  button.onclick = () => _changeRestrictedMode(button, vaultId, !restricted);
+  controls.hidden = restricted;
+  return !restricted;
+}
+
+async function _changeRestrictedMode(button, vaultId, restricted) {
+  if (button.disabled || state.activeVaultId !== vaultId) return;
+  button.disabled = true;
+  let closed = false;
+  try {
+    if (typeof closePopouts === 'function' && !(await closePopouts())) return;
+    closed = true;
+    if (typeof flushAllDebouncedSaves === 'function') await flushAllDebouncedSaves();
+    if (typeof _confirmDiscardUnsaved === 'function' && !(await _confirmDiscardUnsaved())) return;
+    if (state.activeVaultId !== vaultId || (await api.setRestrictedMode(vaultId, restricted)) !== true) return;
+    if (state.activeVaultId !== vaultId) return;
+    if (typeof _runQuitHandlers === 'function') await _runQuitHandlers();
+    if (typeof api.waitForPendingWrites === 'function') await api.waitForPendingWrites();
+    closed = false;
+    window.location.reload();
+  } catch (err) {
+    if (typeof _routeError === 'function') _routeError(err);
+    console.error('[settings] restricted mode failed', err);
+  } finally {
+    if (closed && state.activeVaultId === vaultId && typeof reopenPopouts === 'function') reopenPopouts();
+    button.disabled = false;
+  }
+}

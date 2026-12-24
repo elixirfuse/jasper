@@ -48,7 +48,7 @@ fn known_plugin_id(state: &VaultSession, claimed: Option<&str>) -> String {
     let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     claimed
         .filter(|id| {
-            cfg.trusted_plugins
+            cfg.approved_plugins
                 .get(&vault_id)
                 .is_some_and(|set| set.contains(*id))
         })

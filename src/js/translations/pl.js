@@ -501,6 +501,8 @@ TRANSLATIONS["pl"] = {
   "settings.core_plugins.plugin_desc.workspaces": "Zapisuj i wczytuj układy obszarów roboczych",
   "settings.community_plugins.tab_render_failed": "Na stronie ustawień tej wtyczki wystąpił błąd. Może brakować niektórych ustawień.",
   "settings.community_plugins.restricted_label": "Tryb ograniczonego zaufania",
+  "settings.community_plugins.restricted_on": "Tryb ograniczonego zaufania jest włączony dla tego skarbca na tym urządzeniu. Jasper blokuje wtyczki społeczności, uruchamiane przez nie programy i własne style CSS.",
+  "settings.community_plugins.unrestrict_btn": "Wyłącz i przeładuj",
   "settings.community_plugins.restricted_desc": "Tryb ograniczonego zaufania jest wyłączony. Włącz, aby zablokować wtyczki społeczności.",
   "settings.community_plugins.restricted_btn": "Włącz i przeładuj",
   "settings.community_plugins.community_label": "Wtyczki społeczności",

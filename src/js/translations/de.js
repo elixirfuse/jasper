@@ -502,6 +502,8 @@ TRANSLATIONS["de"] = {
   "settings.core_plugins.plugin_desc.workspaces": "Speichern und laden Sie Arbeitsbereichslayouts",
   "settings.community_plugins.tab_render_failed": "Die Einstellungsseite dieses Plugins ist auf einen Fehler gestoßen. Einige Einstellungen fehlen möglicherweise.",
   "settings.community_plugins.restricted_label": "Eingeschränkter Modus",
+  "settings.community_plugins.restricted_on": "Der eingeschränkte Modus ist für diesen Tresor auf diesem Gerät aktiv. Jasper blockiert Community-Plugins, von Plugins gestartete Programme und eigenes CSS.",
+  "settings.community_plugins.unrestrict_btn": "Deaktivieren und neu laden",
   "settings.community_plugins.restricted_desc": "Der eingeschränkte Modus ist deaktiviert. Aktivieren, um Community-Plugins zu deaktivieren.",
   "settings.community_plugins.restricted_btn": "Aktivieren und neu laden",
   "settings.community_plugins.community_label": "Community-Plugins",

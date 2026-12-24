@@ -491,6 +491,8 @@ TRANSLATIONS["vi"] = {
   "settings.core_plugins.plugin_desc.workspaces": "Lưu và tải bố cục không gian làm việc",
   "settings.community_plugins.tab_render_failed": "Trang cài đặt của plugin này gặp lỗi. Một số cài đặt có thể bị thiếu.",
   "settings.community_plugins.restricted_label": "Chế độ hạn chế",
+  "settings.community_plugins.restricted_on": "Chế độ hạn chế đang bật cho kho này trên thiết bị này. Jasper chặn tiện ích cộng đồng, chương trình do tiện ích khởi chạy và CSS tùy chỉnh.",
+  "settings.community_plugins.unrestrict_btn": "Tắt và tải lại",
   "settings.community_plugins.restricted_desc": "Chế độ hạn chế đang tắt. Bật để vô hiệu hóa tiện ích cộng đồng.",
   "settings.community_plugins.restricted_btn": "Bật và tải lại",
   "settings.community_plugins.community_label": "Tiện ích cộng đồng",

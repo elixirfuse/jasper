@@ -56,6 +56,7 @@ pub mod publish;
 pub mod recovery;
 /// Tauri command handlers for managing the vault registry.
 pub mod registry;
+pub mod restricted;
 /// Tauri command handlers for searching and extracting metadata (backlinks, tags).
 pub mod search_meta;
 /// Tauri command handlers for sidebar views (global properties, bookmarks).
@@ -112,6 +113,7 @@ pub use popout::*;
 pub use publish::*;
 pub use recovery::*;
 pub use registry::*;
+pub use restricted::*;
 pub use search_meta::*;
 pub use sidebar::*;
 pub use snippets::*;

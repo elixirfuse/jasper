@@ -20,7 +20,10 @@ impl Fixture {
         let f = Self {
             _vault: vault,
             root,
-            config: Mutex::new(GlobalConfig::default()),
+            config: Mutex::new(GlobalConfig {
+                unrestricted_vaults: BTreeSet::from(["v1".into()]),
+                ..Default::default()
+            }),
         };
         f.write(MANIFEST_FILE, manifest);
         f.write("main.js", main);
@@ -88,9 +91,17 @@ fn never(_: &TrustPromptPayload) -> bool {
 }
 
 #[test]
-fn clean_plugin_is_trusted_without_prompt() {
+fn plain_plugin_needs_explicit_approval() {
     let f = Fixture::plain();
-    assert!(f.ask(never).unwrap());
+    assert!(!f
+        .ask(|p| {
+            assert_eq!(p.vault_path, f.root.to_string_lossy());
+            assert_eq!(p.permissions[0].id, "page_access");
+            false
+        })
+        .unwrap());
+    assert_eq!(f.pin(), None);
+    assert!(f.ask(|_| true).unwrap());
     assert_eq!(f.pinned(), Some(f.hash()));
 }
 
@@ -124,7 +135,7 @@ fn a_missing_or_stale_hash_is_refused_before_asking() {
 #[test]
 fn re_enabling_asks_again_only_when_the_code_changed() {
     let f = Fixture::plain();
-    assert!(f.ask(never).unwrap());
+    assert!(f.ask(|_| true).unwrap());
     assert!(f.ask(never).unwrap());
 
     let old = f.pinned();
@@ -199,7 +210,7 @@ fn a_manifest_naming_another_id_is_refused() {
 #[test]
 fn kept_connections_are_shown_when_the_code_changed() {
     let f = Fixture::plain();
-    assert!(f.ask(never).unwrap());
+    assert!(f.ask(|_| true).unwrap());
 
     let mut cfg = f.config.lock().unwrap();
     let saved = cfg.plugin_permissions.entry("v1".into()).or_default();
@@ -359,12 +370,14 @@ fn jasper_permissions_and_kept_exec_grants_are_shown_and_clipped() {
 }
 
 #[test]
-fn clean_worker_auto_trusts_first_and_prompts_on_code_change() {
+fn permission_free_worker_needs_first_approval_and_review_on_change() {
     let f = Fixture::new(
         r#"{"id":"my-plugin","name":"Clean Worker","jasper":{"apiVersion":"1","runtime":"worker","permissions":{}}}"#,
         "require('jasper');",
     );
-    assert!(f.ask(never).unwrap());
+    assert!(!f.ask(|_| false).unwrap());
+    assert_eq!(f.pin(), None);
+    assert!(f.ask(|_| true).unwrap());
     assert_eq!(f.pinned(), Some(f.hash()));
 
     f.write("main.js", "require('jasper'); // updated");
@@ -417,7 +430,7 @@ fn leaving_the_worker_asks_again_and_says_so() {
         r#"{"id":"my-plugin","name":"W","jasper":{"runtime":"worker"}}"#,
         "require('jasper');",
     );
-    assert!(f.ask(never).unwrap());
+    assert!(f.ask(|_| true).unwrap());
     assert!(f.pin().unwrap().permissions.is_some());
 
     f.write(MANIFEST_FILE, r#"{"id":"my-plugin","name":"W"}"#);
@@ -464,4 +477,23 @@ fn a_kept_shell_permission_counts_as_full_access() {
     ] {
         assert!(!grants_full_access(grant), "{grant}");
     }
+}
+
+#[test]
+fn restricted_mode_blocks_approval_before_and_during_review() {
+    let f = Fixture::plain();
+    f.config.lock().unwrap().unrestricted_vaults.clear();
+    assert!(f.ask(never).is_err());
+    f.config
+        .lock()
+        .unwrap()
+        .unrestricted_vaults
+        .insert("v1".into());
+    assert!(f
+        .ask(|_| {
+            f.config.lock().unwrap().unrestricted_vaults.clear();
+            true
+        })
+        .is_err());
+    assert!(f.config.lock().unwrap().approved_plugins.is_empty());
 }

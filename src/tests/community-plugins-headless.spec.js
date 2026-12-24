@@ -44,3 +44,60 @@ test.describe('Community Plugins panel — headless acceptance', () => {
     expect(result, `${failures} assertion(s) failed`).toBe('PASS');
   });
 });
+
+test('only the local mode controls the panel and declining keeps it restricted', async ({ page }) => {
+  await page.goto('/tests/community-plugins-headless.html');
+  await page.waitForFunction(() => window.__TEST_RESULT__ === 'PASS');
+  await page.evaluate(async () => {
+    state.vaultConfig = { restricted_mode: false, unrestricted_vaults: ['vault-1'] };
+    window.__policyCalls = [];
+    window.__TAURI__.core.invoke = async (cmd, args) => {
+      window.__policyCalls.push([cmd, args]);
+      if (cmd === 'get_restricted_mode') return true;
+      if (cmd === 'set_restricted_mode') return false;
+      throw Error(cmd);
+    };
+    await _initCommunityPluginsPanel();
+  });
+  const button = page.locator('#setting-community-restricted-btn');
+  await expect(button).toHaveText('Turn off and reload');
+  await expect(page.locator('#setting-community-install-btn')).toBeHidden();
+  await expect(page.locator('#community-plugins-list')).toBeHidden();
+  await button.click();
+  await expect(button).toBeEnabled();
+  expect(await page.evaluate(() => window.__policyCalls)).toEqual([
+    ['get_restricted_mode', undefined],
+    ['set_restricted_mode', { vaultId: 'vault-1', restricted: false }],
+  ]);
+  await expect(page.locator('#community-unrestricted')).toBeHidden();
+  await page.evaluate(async () => {
+    window.__TAURI__.core.invoke = async () => null;
+    await _initCommunityPluginsPanel();
+  });
+  await expect(button).toBeDisabled();
+  await expect(page.locator('#community-unrestricted')).toBeHidden();
+});
+
+test('disabling locally revokes approval before saving the shared list', async ({ page }) => {
+  await page.goto('/tests/community-plugins-headless.html');
+  await page.waitForFunction(() => window.__TEST_RESULT__ === 'PASS');
+  const calls = await page.evaluate(async () => {
+    const calls = [];
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (cmd, args) => {
+      if (cmd === 'revoke_plugin_trust') calls.push([cmd, args]);
+      if (cmd === 'set_community_plugins') calls.push([cmd, args.ids]);
+      return invoke(cmd, args);
+    };
+    await _initCommunityPluginsPanel();
+    const list = $('community-plugins-list');
+    const cb = list.querySelector('input[data-plugin-id="my-plugin"]');
+    cb.checked = false;
+    await _handleCommunityToggle(cb, list);
+    return calls;
+  });
+  expect(calls).toEqual([
+    ['revoke_plugin_trust', { vaultId: 'vault-1', pluginId: 'my-plugin' }],
+    ['set_community_plugins', []],
+  ]);
+});

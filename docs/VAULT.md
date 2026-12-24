@@ -124,9 +124,9 @@ Both: a JSON array of enabled ids plus
 - **Trust model.** Obsidian gates community plugins behind a per-vault
   "Restricted mode" (`localStorage[enable-plugin-<appId>]`); on first open of a
   vault with plugins it also `globallyDisable()`s themes/snippets until the user
-  decides. Jasper requires a **per-device** trust entry in `jasper.json`
-  (`trusted_plugins[vaultId]`); the synced `community-plugins.json` alone never
-  executes code (see §4).
+  decides. Jasper defaults to [Restricted Mode](PLUGIN_PERMISSIONS.md#restricted-mode)
+  on each device. After leaving it, you must approve each plugin separately.
+  Only the local app config records these decisions.
 - **Runtime.** Obsidian plugins run with Node/Electron access (`nodeIntegration:
   true`, `contextIsolation: false`). Jasper runs them in the Tauri webview with a
   partial `obsidian` API shim; Node `require()` and several `App` APIs are stubs.
@@ -161,7 +161,7 @@ snippets loader**. Themes are never auto-imported.
 | Symlinks | Followed, with realpath cycle detection | External symlinks **blocked** (stricter) |
 | HTML sanitize | DOMPurify; `iframe` allowed with forced `sandbox`/`allow` allowlist hook; `style` forbidden | `ammonia` (Rust) + DOMPurify; no `iframe`; `data-*` allowlisted to four names; CSP without `'unsafe-inline'` for scripts (`'unsafe-eval'` only for the consent-gated plugin loader) — see [SECURITY.md](SECURITY.md) |
 | External URLs | `javascript:/vbscript:/data:` blocked; confirm dialog for unknown schemes (remember via `openSchemes`); executable/UNC-share warnings before opening files | Same scheme policy (`classify`); `file:` hard-denied; loopback in-app **debug builds only** |
-| Plugin gate | Restricted Mode toggle; first-open themes/snippets disabled | Per-device trust (`trusted_plugins`); **no on-disk plugin bypasses it** |
+| Plugin gate | Restricted Mode toggle; first-open themes/snippets disabled | Restricted Mode by default, then per-device plugin approval |
 | Config files | read with no size cap (observed) | size-capped (1 MB), validated types/ranges, corrupt → defaults |
 | Updates | signed asar (RSA-SHA256 + hash) | minisign-verified updater |
 | Admin policy | managed-policy JSON (`plugins`, `themes`, `snippets`, `devTools`, `insider`, …), fail-closed | none |
@@ -186,8 +186,6 @@ snippets loader**. Themes are never auto-imported.
 
 ### Known remaining gaps
 
-- No first-open "vault trust" prompt for a vault that ships plugins/themes
-  (Obsidian's Restricted Mode UX).
 - No executable-file confirmation if "open in default app" is ever added.
 - Frontend still has no NFC path normalization (see §3).
 
@@ -222,7 +220,7 @@ can be installed and trusted deliberately.
 3. NFC normalization in path/link resolution (needs `unicode-normalization`
    dependency — ask-first).
 4. `.base` parity: more `file.*` fields, flow YAML.
-5. `.obsidian/snippets` support; Restricted-Mode-style first-open prompt.
+5. `.obsidian/snippets` support.
 
 ## 6. Unknowns
 

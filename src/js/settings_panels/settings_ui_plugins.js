@@ -108,7 +108,7 @@ function _renderCommunityPluginRow(p, enabled, statusInfo) {
   const authorText = ' · ' + I18n.t('settings.community_plugins.by_author', { author: _escapeHtml(author) });
   const verText = I18n.t('settings.community_plugins.version_label', { ver: _escapeHtml(p.version || '') });
   const funding = _pluginFundingUrl(p);
-  const trustStatus = statusInfo?.trust_status || 'trusted';
+  const trustStatus = statusInfo?.trust_status || 'untrusted';
   // Truthful toggle: a changed or untrusted plugin is NOT running even if
   // listed in community-plugins.json, so keep the switch unchecked.
   const effectivelyEnabled = enabled && trustStatus === 'trusted';
@@ -173,6 +173,7 @@ async function _handleCommunityToggle(cb, listEl) {
   const id = cb.getAttribute('data-plugin-id');
   if (!id) return;
   const status = _communityStatusMap[id];
+  if (!state.activeVaultId) { cb.checked = false; return; }
   if (cb.checked) {
     if (status?.trust_status === 'changed') {
       cb.checked = false;
@@ -184,23 +185,18 @@ async function _handleCommunityToggle(cb, listEl) {
       cb.checked = false;
       return;
     }
-    _communityEnabledSet.add(id);
-    if (state.activeVaultId) {
-      try {
-        // The consent question is the native dialog behind this call.
-        if ((await api.trustPlugin(state.activeVaultId, id, status.main_hash)) !== true) {
-          _communityEnabledSet.delete(id);
-          cb.checked = false;
-          return;
-        }
-      } catch (err) {
-        console.error('[settings] trustPlugin failed for', id, err);
-        _communityEnabledSet.delete(id);
+    const vaultId = state.activeVaultId;
+    try {
+      if ((await api.trustPlugin(vaultId, id, status.main_hash)) !== true || state.activeVaultId !== vaultId) {
         cb.checked = false;
-        if (typeof _routeError === 'function') _routeError(err);
         return;
       }
+    } catch (err) {
+      cb.checked = false;
+      if (typeof _routeError === 'function') _routeError(err);
+      return;
     }
+    _communityEnabledSet.add(id);
     try {
       await api.setCommunityPlugins(Array.from(_communityEnabledSet));
       await _reconcileCommunityPlugins();
@@ -216,10 +212,14 @@ async function _handleCommunityToggle(cb, listEl) {
     }
     _communityEnabledSet.delete(id);
     try {
+      // A synced enable list must never undo a local disable.
+      await api.revokePluginTrust(state.activeVaultId, id);
       await api.setCommunityPlugins(Array.from(_communityEnabledSet));
-      await _reconcileCommunityPlugins();
     } catch (err) {
       console.error('[settings] disable plugin failed for', id, err);
+      if (typeof _routeError === 'function') _routeError(err);
+    } finally {
+      await _reconcileCommunityPlugins();
     }
   }
   await _initCommunityPluginsPanel();
@@ -229,8 +229,9 @@ async function _handleCommunityRetrust(id) {
   const status = _communityStatusMap[id];
   if (!status?.main_hash) return;
   try {
-    if (state.activeVaultId
-        && (await api.trustPlugin(state.activeVaultId, id, status.main_hash)) !== true) return;
+    const vaultId = state.activeVaultId;
+    if (!vaultId || (await api.trustPlugin(vaultId, id, status.main_hash)) !== true
+        || state.activeVaultId !== vaultId) return;
     _communityEnabledSet.add(id);
     await api.setCommunityPlugins(Array.from(_communityEnabledSet));
     await _reconcileCommunityPlugins();
@@ -321,6 +322,9 @@ async function _initCommunityPluginsPanel() {
   if (!window.__TAURI__) return;
 
   const gen = ++_communityPanelRenderGen;
+  const modeButton = $('setting-community-restricted-btn');
+  if (modeButton && !(await _initRestrictedMode(modeButton, gen))) return;
+  if (gen !== _communityPanelRenderGen) return;
   if (typeof _initPluginConnections === 'function') _initPluginConnections();
   if (typeof _initPluginPrograms === 'function') _initPluginPrograms();
   _bindCommunityListDelegation(listEl);
@@ -396,9 +400,12 @@ async function _initCommunityPluginsPanel() {
       folder = String(folder).trim();
       const prevIds = new Set(_communityPluginsList.map(p => p.id));
       try {
+        const vaultId = state.activeVaultId;
+        if (!vaultId) return;
         const installed = await api.installPlugin(folder);
-        const accepted = !state.activeVaultId
-          || (await api.trustPlugin(state.activeVaultId, installed.id, installed.main_hash || null)) === true;
+        if (state.activeVaultId !== vaultId) return;
+        const accepted = (await api.trustPlugin(vaultId, installed.id, installed.main_hash || null)) === true;
+        if (state.activeVaultId !== vaultId) return;
         if (!accepted) {
           if (!prevIds.has(installed.id)) {
             await api.uninstallPlugin(installed.id).catch(() => {});
@@ -407,10 +414,8 @@ async function _initCommunityPluginsPanel() {
           await _initCommunityPluginsPanel();
           return;
         }
-        if (state.activeVaultId) {
-          _communityEnabledSet.add(installed.id);
-          await api.setCommunityPlugins(Array.from(_communityEnabledSet));
-        }
+        _communityEnabledSet.add(installed.id);
+        await api.setCommunityPlugins(Array.from(_communityEnabledSet));
         await _reconcileCommunityPlugins();
       } catch (err) {
         console.error('[settings] install failed for', folder, err);
@@ -418,30 +423,6 @@ async function _initCommunityPluginsPanel() {
         return;
       }
       await _initCommunityPluginsPanel();
-    });
-  }
-
-  const restrictedBtn = $('setting-community-restricted-btn');
-  if (restrictedBtn && !restrictedBtn.dataset.bound) {
-    restrictedBtn.dataset.bound = '1';
-    restrictedBtn.addEventListener('click', async () => {
-      try {
-        // The page loads its pop-outs again: close the ones that are open.
-        if (typeof closePopouts === 'function' && !(await closePopouts())) return;
-        // A reload asks no one to save (listeners.js does that on close).
-        if (typeof flushAllDebouncedSaves === 'function') await flushAllDebouncedSaves();
-        if (typeof _confirmDiscardUnsaved === 'function' && !(await _confirmDiscardUnsaved())) {
-          if (typeof reopenPopouts === 'function') reopenPopouts();
-          return;
-        }
-        await api.setCommunityPlugins([]);
-        if (typeof _runQuitHandlers === 'function') await _runQuitHandlers();
-        if (typeof api.waitForPendingWrites === 'function') await api.waitForPendingWrites();
-        window.location.reload();
-      } catch (err) {
-        if (typeof reopenPopouts === 'function') reopenPopouts();
-        console.error('[settings] restricted mode failed', err);
-      }
     });
   }
 }

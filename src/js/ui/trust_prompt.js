@@ -250,6 +250,7 @@
     if (payload.plugin_author) addMetaPart(`by ${payload.plugin_author}`, false);
     if (payload.plugin_version) addMetaPart(`v${payload.plugin_version}`, false);
     if (payload.plugin_id) addMetaPart(payload.plugin_id, true);
+    if (payload.vault_path) addMetaPart(payload.vault_path, true);
     if (payload.code_hash_short) addMetaPart(`${payload.code_hash_short}…`, true);
 
     const changedBanner = document.getElementById('tp-changed-banner');

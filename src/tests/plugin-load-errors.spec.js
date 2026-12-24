@@ -269,3 +269,18 @@ test('a long toast wraps inside its box and a short one stays on one line', asyn
   });
   expect(r).toEqual({ shortOver: 0, longOver: 0, taller: true, narrow: true });
 });
+
+test('a worker approval cannot fall back to page execution', async ({ page }) => {
+  await page.goto('/index.html');
+  const ran = await page.evaluate(async () => {
+    window.__jasperLaunchWorkerPlugin = undefined;
+    window.__TAURI__ = { core: { invoke: async cmd => cmd === 'read_trusted_plugin_main'
+      ? { code: 'window.__ranInPage = true;', manifest: { id: 'test', jasper: { runtime: 'worker' } } }
+      : null } };
+    const app = window.__pluginApp = new window.__obsidianModule.App();
+    app._syncFromJasper('v', [], '', '/v');
+    await window._loadPlugins([{ id: 'test', dir: '.jasper/plugins/test' }], app);
+    return [!!window.__ranInPage, window._pluginLoadError('test')?.message];
+  });
+  expect(ran).toEqual([false, 'Error: The isolated plugin runtime is unavailable.']);
+});

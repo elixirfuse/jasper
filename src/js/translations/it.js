@@ -501,6 +501,8 @@ TRANSLATIONS["it"] = {
   "settings.core_plugins.plugin_desc.workspaces": "Salva e carica i layout degli spazi di lavoro",
   "settings.community_plugins.tab_render_failed": "La pagina delle impostazioni di questo plugin ha riscontrato un errore. Alcune impostazioni potrebbero mancare.",
   "settings.community_plugins.restricted_label": "Modalità limitata",
+  "settings.community_plugins.restricted_on": "La modalità limitata è attiva per questo caveau su questo dispositivo. Jasper blocca i plugin della community, i programmi avviati dai plugin e il CSS personalizzato.",
+  "settings.community_plugins.unrestrict_btn": "Disattiva e ricarica",
   "settings.community_plugins.restricted_desc": "La modalità limitata è disattivata. Attivala per disabilitare i plugin della community.",
   "settings.community_plugins.restricted_btn": "Attiva e ricarica",
   "settings.community_plugins.community_label": "Plugin della community",

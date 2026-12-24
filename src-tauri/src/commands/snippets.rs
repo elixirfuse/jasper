@@ -37,6 +37,9 @@ fn trusted_set(cfg: &GlobalConfig, vault_id: Option<&str>) -> BTreeSet<String> {
 #[tauri::command]
 pub async fn list_css_snippets(state: Session) -> Result<Vec<SnippetView>, VaultError> {
     crate::commands::helpers::blocking(move || {
+        if super::restricted::unrestricted(&state).is_err() {
+            return Ok(Vec::new());
+        }
         let trusted = {
             let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
             trusted_set(&cfg, state.active_vault_id().as_deref())
@@ -63,18 +66,17 @@ pub async fn list_css_snippets(state: Session) -> Result<Vec<SnippetView>, Vault
 #[tauri::command]
 pub async fn read_css_snippet(state: Session, name: String) -> Result<String, VaultError> {
     crate::commands::helpers::blocking(move || {
+        let (root, id) = super::restricted::unrestricted(&state)?;
         let trusted = {
             let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-            trusted_set(&cfg, state.active_vault_id().as_deref())
+            trusted_set(&cfg, Some(&id))
         };
-        with_root(&state, |root| {
-            if !trusted.contains(&name) || !load_enabled(root).contains(&name) {
-                return Err(VaultError::InvalidPath(format!(
-                    "snippet {name} is not enabled and trusted on this device"
-                )));
-            }
-            read_snippet(root, &name)
-        })
+        if !trusted.contains(&name) || !load_enabled(&root).contains(&name) {
+            return Err(VaultError::InvalidPath(format!(
+                "snippet {name} is not enabled and trusted on this device"
+            )));
+        }
+        read_snippet(&root, &name)
     })
     .await
 }
@@ -95,7 +97,7 @@ pub async fn set_css_snippet_enabled(
         )));
     }
     crate::commands::helpers::blocking(move || {
-        let vault_id = state.active_vault_id().ok_or(VaultError::NoVault)?;
+        let (_, vault_id) = super::restricted::unrestricted(&state)?;
         toggle_enabled(&state, name.clone(), enabled)?;
         if enabled {
             {

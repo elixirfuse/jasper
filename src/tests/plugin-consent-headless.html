@@ -7,7 +7,7 @@
 
   Security invariant under test (the synced-vault RCE gate): a community
   plugin merely ENABLED in the synced .jasper/community-plugins.json must NOT
-  be loaded unless it is ALSO per-device trusted (jasper.json trusted_plugins,
+  be loaded unless it is ALSO per-device trusted (jasper.json approved_plugins,
   checked via api.isPluginTrusted). Core plugins (bundled) bypass the gate.
 
   Pass criteria (all assertions must print PASS):

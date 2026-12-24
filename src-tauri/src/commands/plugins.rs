@@ -64,16 +64,17 @@ const MAX_COPY_DEPTH: usize = 32;
 #[tauri::command]
 pub async fn list_plugins(state: Session) -> Result<Vec<PluginManifest>, VaultError> {
     crate::commands::helpers::blocking(move || {
-        with_root(&state, |root| {
-            Ok(scan_plugins(root)
-                .into_iter()
-                .map(|p| {
-                    let mut m = p.manifest;
-                    m.dir = p.dir.to_string_lossy().into_owned();
-                    m
-                })
-                .collect())
-        })
+        let Ok((root, _)) = super::restricted::unrestricted(&state) else {
+            return Ok(Vec::new());
+        };
+        Ok(scan_plugins(&root)
+            .into_iter()
+            .map(|p| {
+                let mut m = p.manifest;
+                m.dir = p.dir.to_string_lossy().into_owned();
+                m
+            })
+            .collect())
     })
     .await
 }
@@ -159,7 +160,10 @@ pub async fn set_core_plugins(
 #[tauri::command]
 pub async fn get_community_plugins(state: Session) -> Result<Vec<String>, VaultError> {
     crate::commands::helpers::blocking(move || {
-        with_root(&state, |root| Ok(load_community_plugins(root)))
+        let Ok((root, _)) = super::restricted::unrestricted(&state) else {
+            return Ok(Vec::new());
+        };
+        Ok(load_community_plugins(&root))
     })
     .await
 }
@@ -169,7 +173,11 @@ pub async fn get_community_plugins(state: Session) -> Result<Vec<String>, VaultE
 #[tauri::command]
 pub async fn set_community_plugins(state: Session, ids: Vec<String>) -> Result<(), VaultError> {
     crate::commands::helpers::blocking(move || {
+        let (expected, _) = super::restricted::unrestricted(&state)?;
         jasper_job(&state, move |root| {
+            if root != expected {
+                return Err(VaultError::NoVault);
+            }
             save_community_plugins(root, &ids).map_err(|e| VaultError::Io(e.to_string()))
         })
     })
@@ -195,6 +203,7 @@ pub async fn read_plugin_file(
     filename: String,
 ) -> Result<String, VaultError> {
     crate::commands::helpers::blocking(move || {
+        super::restricted::unrestricted(&state)?;
         // Validate filename is a simple leaf name — no path separators.
         if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
             return Err(VaultError::InvalidPath(
@@ -658,7 +667,7 @@ pub(crate) fn trusted_ids_for_open_vault(state: &VaultSession) -> BTreeSet<Strin
     let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     vault_id
         .as_deref()
-        .and_then(|vid| cfg.trusted_plugins.get(vid))
+        .and_then(|vid| cfg.approved_plugins.get(vid))
         .cloned()
         .unwrap_or_default()
 }
@@ -680,8 +689,12 @@ pub async fn install_plugin(
     folder_path: String,
 ) -> Result<InstalledPlugin, VaultError> {
     crate::commands::helpers::blocking(move || {
+        let (expected, _) = super::restricted::unrestricted(&state)?;
         let trusted_ids = trusted_ids_for_open_vault(&state);
         crate::commands::helpers::jasper_job(&state, move |root| {
+            if root != expected {
+                return Err(VaultError::NoVault);
+            }
             let manifest = install_plugin_from_dir(root, &folder_path, &trusted_ids)?;
             let bytes = read_plugin_main(root, &manifest.id)?;
             let main_hash = sha256_hex(&bytes);
@@ -699,7 +712,7 @@ pub async fn install_plugin(
 // ── Per-device plugin consent (EH-0003 consent gate + TOFU SHA-256) ──────
 //
 // Community plugins (user-installed under `.jasper/plugins/`) require
-// per-device trust recorded in `jasper.json`'s `trusted_plugins` AND a
+// per-device trust recorded in `jasper.json`'s `approved_plugins` AND a
 // matching TOFU SHA-256 digest of `main.js` in `trusted_plugin_hashes`.
 // That ensures a synced vault cannot silently swap `main.js` under an
 // already-trusted plugin id. The runtime and permissions its manifest declares
@@ -812,10 +825,8 @@ fn verify_plugin_trust(
 /// by vault id but hashed against the open vault's files; a mismatched id
 /// would compare one vault's pin against another vault's `main.js`.
 pub(super) fn active_vault_for(state: &VaultSession, vault_id: &str) -> Option<PathBuf> {
-    match (state.active_vault_id(), state.vault_root()) {
-        (Some(active), Some(root)) if active == vault_id => Some(root),
-        _ => None,
-    }
+    let (root, active) = super::restricted::unrestricted(state).ok()?;
+    (active == vault_id).then_some(root)
 }
 
 /// Whether `plugin_id` is per-device trusted for `vault_id` and matches its
@@ -896,14 +907,16 @@ pub async fn read_trusted_plugin_main(
     plugin_id: String,
 ) -> Result<TrustedPlugin, VaultError> {
     crate::commands::helpers::blocking(move || {
-        let (vault_root, vault_id) = state.root_and_id().ok_or(VaultError::NoVault)?;
+        let (vault_root, vault_id) = super::restricted::unrestricted(&state)?;
         // Snapshot config so the lock isn't held across file IO.
         let cfg = state
             .config
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        read_trusted_plugin_at(&cfg, &vault_root, &vault_id, &plugin_id)
+        let plugin = read_trusted_plugin_at(&cfg, &vault_root, &vault_id, &plugin_id)?;
+        super::restricted::check_approval(&state, &cfg, &vault_id, &plugin_id)?;
+        Ok(plugin)
     })
     .await
 }
@@ -957,14 +970,15 @@ pub async fn list_plugin_statuses(
     state: Session,
 ) -> Result<BTreeMap<String, PluginStatusInfo>, VaultError> {
     crate::commands::helpers::blocking(move || {
-        let root = state.vault_root().ok_or(VaultError::NoVault)?;
-        let vault_id = state.active_vault_id();
+        let Ok((root, vault_id)) = super::restricted::unrestricted(&state) else {
+            return Ok(BTreeMap::new());
+        };
         let cfg = state
             .config
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        Ok(collect_plugin_statuses_at(&cfg, &root, vault_id.as_deref()))
+        Ok(collect_plugin_statuses_at(&cfg, &root, Some(&vault_id)))
     })
     .await
 }
@@ -1409,7 +1423,8 @@ mod tests {
         let (_guard, root, plugin_dir) = setup_vault();
         let hash = PluginPin::live(&root, "my-plugin").unwrap().main_hash;
         let mut cfg = GlobalConfig::default();
-        cfg.trusted_plugins
+        cfg.unrestricted_vaults.insert("v1".into());
+        cfg.approved_plugins
             .entry("v1".into())
             .or_default()
             .insert("my-plugin".into());
@@ -1429,7 +1444,7 @@ mod tests {
         assert!(!verify_plugin_trust(&cfg, Some(&root), "v1", "my-plugin"));
 
         // Revoking removes trust.
-        cfg.trusted_plugins
+        cfg.approved_plugins
             .get_mut("v1")
             .unwrap()
             .remove("my-plugin");
@@ -1684,6 +1699,7 @@ mod tests {
 
     fn trusted_cfg(root: &Path) -> GlobalConfig {
         let mut cfg = GlobalConfig::default();
+        cfg.unrestricted_vaults.insert("v1".into());
         PluginPin::live(root, "my-plugin")
             .unwrap()
             .store(&mut cfg, "v1", "my-plugin");

@@ -501,6 +501,8 @@ TRANSLATIONS["pt"] = {
   "settings.core_plugins.plugin_desc.workspaces": "Salvar e carregar layouts de espaço de trabalho",
   "settings.community_plugins.tab_render_failed": "A página de configurações deste plugin encontrou um erro. Algumas configurações podem estar faltando.",
   "settings.community_plugins.restricted_label": "Modo restrito",
+  "settings.community_plugins.restricted_on": "O modo restrito está ativo para este cofre neste dispositivo. O Jasper bloqueia plugins da comunidade, programas iniciados por plugins e CSS personalizado.",
+  "settings.community_plugins.unrestrict_btn": "Desativar e recarregar",
   "settings.community_plugins.restricted_desc": "O modo restrito está desativado. Ative para desativar plugins da comunidade.",
   "settings.community_plugins.restricted_btn": "Ativar e recarregar",
   "settings.community_plugins.community_label": "Plugins da comunidade",

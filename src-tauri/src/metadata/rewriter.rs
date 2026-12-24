@@ -264,7 +264,7 @@ fn rewrite_canvas_files(
                     if let Some(next) = node
                         .get("file")
                         .and_then(|v| v.as_str())
-                        .and_then(&rewrite_path)
+                        .and_then(rewrite_path)
                     {
                         node["file"] = serde_json::Value::String(next);
                         file_count += 1;
@@ -274,7 +274,7 @@ fn rewrite_canvas_files(
                     if let Some(next) = node
                         .get("background")
                         .and_then(|v| v.as_str())
-                        .and_then(&rewrite_path)
+                        .and_then(rewrite_path)
                     {
                         node["background"] = serde_json::Value::String(next);
                         file_count += 1;

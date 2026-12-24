@@ -335,7 +335,7 @@ fn convert_task_segment(content: &str, keep_time_tracking: bool) -> String {
         let mut priority = String::new();
         if rest.starts_with("[#")
             && rest.len() > 3
-            && matches!(rest.as_bytes()[2], b'A' | b'B' | b'C')
+            && matches!(rest.as_bytes()[2], b'A'..=b'C')
             && rest.as_bytes()[3] == b']'
         {
             priority = (rest.as_bytes()[2] as char).to_string();

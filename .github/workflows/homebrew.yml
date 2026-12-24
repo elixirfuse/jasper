@@ -5,13 +5,12 @@ name: Update Homebrew Cask
 # draft-release assets aren't publicly downloadable). Publish the draft from
 # release.yml manually once you've reviewed it; that triggers this.
 #
-# Pushes Casks/jasper.rb to the whit3rabbit/homebrew-tap repo (already
-# published, alongside synrepo/syntext/anyllm-proxy/forge-guardrails-proxy).
+# Pushes Casks/jasper.rb to the elixirfuse/homebrew-tap repo.
 # Override the target via repo variable HOMEBREW_TAP_REPO if it ever moves.
 # Needs one secret: HOMEBREW_TAP_TOKEN, a PAT with `contents: write` on that
 # repo — until it's set, this job no-ops (skips) instead of failing the release.
 env:
-  HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'whit3rabbit/homebrew-tap' }}
+  HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'elixirfuse/homebrew-tap' }}
 
 on:
   release:

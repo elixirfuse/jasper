@@ -354,7 +354,8 @@ async function _unloadOnePlugin(id) {
 
 // What a plugin's code receives, by name. Rust writes the function around the
 // code (WRAPPER_PARAMS in commands/plugin_script.rs); a Rust test keeps the two
-// lists equal.
+// lists equal. `Blob` comes separately, from an outer function, so a bundle
+// may still declare its own.
 const _PLUGIN_WRAPPER_PARAMS = 'module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,Buffer,process,global,SharedArrayBuffer,window,undefined'.split(',');
 
 // Loads the script prepare_trusted_plugin made ready. It leaves the wrapped
@@ -582,7 +583,8 @@ function _runPluginFactory(factory, id, pluginDir, app) {
       window: window.__jasperPluginWindow?.(id, require) || window,
     };
     // CommonJS semantics: top-level `this` is module.exports.
-    const result = factory.apply(module.exports, _PLUGIN_WRAPPER_PARAMS.map((name) => values[name]));
+    const pluginBlob = window.__jasperPluginGlobal?.(id, 'Blob') || Blob;
+    const result = factory(pluginBlob).apply(module.exports, _PLUGIN_WRAPPER_PARAMS.map((name) => values[name]));
     const exported = result || module.exports;
     return (exported && typeof exported === 'object' && typeof exported.default === 'function')
       ? exported.default

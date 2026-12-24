@@ -416,8 +416,16 @@ const BINARY_DISK = () => {
     if (!disk.has(rel)) throw { code: 'NotFound', message: 'not found' };
     return asBytes(disk.get(rel)).slice();
   };
-  api.createAttachment = async (rel, bytes) => { disk.set(rel, bytes); return { rel_path: rel }; };
-  api.writeFileBinary = async (rel, bytes) => { disk.set(rel, bytes); };
+  // As fsio::create_attachment_at and write_file_binary_at.
+  api.createAttachment = async (rel, bytes) => {
+    if (rel.split('/').some(c => c.startsWith('.'))) throw { code: 'InvalidPath', message: 'hidden folder' };
+    disk.set(rel, bytes);
+    return { rel_path: rel };
+  };
+  api.writeFileBinary = async (rel, bytes) => {
+    if (!disk.has(rel)) throw { code: 'NotFound', message: 'not found' };
+    disk.set(rel, bytes);
+  };
   window.__png = new Uint8Array([0x89, 0x50, 0xff, 0x00, 0xfe]);
   disk.set('Projects/pic.png', window.__png);
 };
@@ -452,6 +460,31 @@ test('copy works on images and folders, and never replaces through vault.copy', 
     folder: ['Again', png, 'text'],
     inside: 'Cannot copy a folder into itself.',
     over: 'text',
+  });
+});
+
+test('writeBinary makes a new file in a hidden folder (Smart Connections vectors)', async ({ page }) => {
+  await freshApp(page, LIST);
+  await page.evaluate(BINARY_DISK);
+  const r = await page.evaluate(async () => {
+    const a = window.__pluginApp.vault.adapter;
+    const at = p => (window.__disk.has(p) ? [...window.__disk.get(p)] : null);
+    await a.mkdir('.env');
+    await a.writeBinary('.env/v', new Uint8Array([1, 0, 255]).buffer);
+    const made = at('.env/v');
+    await a.writeBinary('.env/v', new Uint8Array([9]).buffer);
+    const out = { made, replaced: at('.env/v'), size: (await a.stat('.env/v')).size };
+    out.noFolder = await a.writeBinary('.nope/v', new Uint8Array([1]).buffer).catch(e => e.code);
+    // A write that fails leaves no empty file, and never removes an old one.
+    api.writeFileBinary = async () => { throw { code: 'Io', message: 'disk full' }; };
+    const fails = p => a.writeBinary(p, new Uint8Array([1]).buffer).then(() => false, () => true);
+    out.failed = [await fails('.env/new'), await fails('.env/v')];
+    out.left = [at('.env/new'), at('.env/v')];
+    return out;
+  });
+  expect(r).toEqual({
+    made: [1, 0, 255], replaced: [9], size: 1, noFolder: 'ENOENT',
+    failed: [true, true], left: [null, [9]],
   });
 });
 

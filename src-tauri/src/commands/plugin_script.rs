@@ -79,10 +79,13 @@ pub struct PreparedPlugin {
 /// The plugin's text as a script. It leaves its function on its own `<script>`
 /// element, so two loads cannot mix and no global appears. No forced
 /// "use strict": Obsidian runs bundles as they are.
+///
+/// `Blob` sits in an outer function, not in the list: a bundle that declares
+/// its own `const Blob` would be a syntax error next to a parameter.
 fn wrap(code: &str) -> String {
     format!(
-        "document.currentScript.__jasperFactory=(function({WRAPPER_PARAMS}){{\n{code}\n\
-         return module.exports;}});"
+        "document.currentScript.__jasperFactory=(function(Blob){{return function({WRAPPER_PARAMS}){{\n{code}\n\
+         return module.exports;}};}});"
     )
 }
 

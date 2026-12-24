@@ -155,7 +155,21 @@
   // ArrayBuffer lets it load (Atomics.wait then throws if that path ever
   // runs). Not given to everyone: wasm code tests `typeof SharedArrayBuffer`
   // to pick a threaded build it could not run.
+  // Smart Connections builds its embedding worker from a string that imports
+  // Transformers.js from a CDN, which the CSP refuses. Its `Blob` puts the
+  // bundled library there (local_embeddings.mjs). No WebGPU: the plugin would
+  // pick a 69 MB model and a second engine for it, and only the CPU ones ship.
+  const _CDN_TRANSFORMERS = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0';
+  class EmbeddingBlob extends Blob {
+    constructor(parts = [], options) {
+      super(Array.from(parts, part => (typeof part === 'string' && part.includes(_CDN_TRANSFORMERS)
+        ? "Object.defineProperty(navigator, 'gpu', { value: undefined });"
+          + part.replaceAll(_CDN_TRANSFORMERS, new URL('js/plugins/local_embeddings.mjs', document.baseURI).href)
+        : part)), options);
+    }
+  }
   const _PLUGIN_GLOBALS = new Map([
+    ['smart-connections', { Blob: EmbeddingBlob }],
     ['copilot', { SharedArrayBuffer: ArrayBuffer }],
     // Unset, Git starts a local server for its password prompt. Jasper refuses
     // listening servers, and Git then never becomes ready. git takes an empty

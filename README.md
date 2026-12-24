@@ -98,7 +98,7 @@ The 25 most downloaded community plugins, tested on 2026-12-23 in a real macOS b
 | Result | Plugins |
 |---|---|
 | Work: main feature used in the app (19) | Excalidraw, Templater, Dataview, Tasks, Advanced Tables, Calendar, TaskNotes, Style Settings, Kanban, QuickAdd, Editing Toolbar, Iconize, Omnisearch, Minimal Theme Settings, Outliner, Homepage, Linter, Notebook Navigator, Recent Files |
-| Partly work (2) | Git (commits work; no password prompt, push and pull not tested), Smart Connections (its built-in embedding model is blocked) |
+| Partly work (2) | Git (commits work; no password prompt, push and pull not tested), Smart Connections (since 2026-12-24 its related notes and graph work, with the default English model; its other local models are not included) |
 | Load, main feature not tested (2) | Copilot (needs a provider key), Remotely Save (needs a remote) |
 | Do not load (2) | Claudian (needs raw network sockets), Importer (use Jasper's own import) |
 

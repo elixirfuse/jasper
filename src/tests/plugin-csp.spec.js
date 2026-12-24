@@ -28,7 +28,7 @@ async function load(page, { code, manifest = { id: 'p', name: 'P', version: '1.0
     ? {
       status: 200,
       headers: { 'content-type': 'text/javascript; charset=utf-8', 'access-control-allow-origin': new URL(page.url()).origin },
-      body: `document.currentScript.__jasperFactory=(function(${PARAMS}){\n${code}\nreturn module.exports;});`,
+      body: `document.currentScript.__jasperFactory=(function(Blob){return function(${PARAMS}){\n${code}\nreturn module.exports;};});`,
     }
     : { status: 403, body: '' }));
   await page.goto('/index.html');

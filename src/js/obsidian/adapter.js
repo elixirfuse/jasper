@@ -258,8 +258,15 @@ class FileSystemAdapter {
     const vault = this.app.vault;
     return this._wrap('open', norm, async () => {
       if (_isHiddenRel(norm)) {
-        if (st) await api.writeFileBinary(norm, new Uint8Array(data));
-        else await api.createAttachment(norm, new Uint8Array(data));
+        // create_attachment refuses hidden folders (a paste or an import must
+        // not land in one), so a new file starts empty, as with text.
+        if (!st) await api.createNote(norm, '');
+        try {
+          await api.writeFileBinary(norm, new Uint8Array(data));
+        } catch (err) {
+          if (!st) await api.deleteEntry(norm, 'permanent').catch(() => {});
+          throw err;
+        }
         this._rememberWrite(norm, st, data.byteLength || 0);
         return;
       }

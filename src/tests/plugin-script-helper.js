@@ -6,7 +6,7 @@
 /* global _PLUGIN_WRAPPER_PARAMS, _runPluginFactory */
 
 function _wrapPluginForTest(code) {
-  return `(function(${_PLUGIN_WRAPPER_PARAMS.join(',')}){\n${code}\nreturn module.exports;})`;
+  return `(function(Blob){return function(${_PLUGIN_WRAPPER_PARAMS.join(',')}){\n${code}\nreturn module.exports;};})`;
 }
 
 // Runs plugin code right away and returns what it exports.

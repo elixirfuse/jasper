@@ -5,8 +5,8 @@ description = "A Tauri App"
 authors = ["whit3rabbit"]
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/whit3rabbit/jasper"
-homepage = "https://github.com/whit3rabbit/jasper"
+repository = "https://github.com/elixirfuse/jasper"
+homepage = "https://github.com/elixirfuse/jasper"
 # This crate is the internal lib/bin for the Jasper Tauri app (staticlib/
 # cdylib/rlib for Tauri's own build), not a reusable Rust library — it is not
 # meant to be published to crates.io. The app itself ships via GitHub Releases

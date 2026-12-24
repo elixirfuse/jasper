@@ -1,6 +1,6 @@
 # Startup and memory benchmarks
 
-These numbers come from the startup and memory work in [PR #7](https://github.com/whit3rabbit/jasper/pull/7) (branch `claude/startup-index-leak-fixes`). Use them as the baseline for any later startup or memory change. Compare against a build made the same way, and say which table a number came from: the tables below were measured at different moments and are not comparable with each other.
+These numbers come from the startup and memory work in the `claude/startup-index-leak-fixes` branch. Use them as the baseline for any later startup or memory change. Compare against a build made the same way, and say which table a number came from: the tables below were measured at different moments and are not comparable with each other.
 
 ## Commits
 

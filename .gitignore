@@ -64,6 +64,10 @@ dist-tauri/
 .Trashes
 __MACOSX
 
+# Obsidian docs snapshot: proprietary text, never commit it. Recreate it
+# locally with scripts/scrape_obsidian_docs.py.
+/.agents/skills/obsidian-api/
+
 # AI things
 .zcode/
 .ralph/

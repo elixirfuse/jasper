@@ -1,6 +1,6 @@
 # jasper-import
 
-Import engine for [jasper](https://github.com/whit3rabbit/jasper): converts
+Import engine for [jasper](https://github.com/elixirfuse/jasper): converts
 notes from third-party export formats into plain markdown notes (with YAML
 frontmatter) inside a jasper vault.
 

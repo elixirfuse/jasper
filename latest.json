@@ -1,23 +1,23 @@
 {
   "version": "0.1.0",
-  "notes": "Initial release. See https://github.com/whit3rabbit/jasper/releases for changelog.",
+  "notes": "Initial release. See https://github.com/elixirfuse/jasper/releases for changelog.",
   "pub_date": "2026-07-09T00:00:00Z",
   "platforms": {
     "darwin-aarch64": {
       "signature": "",
-      "url": "https://github.com/whit3rabbit/jasper/releases/download/v0.1.0/Jasper_aarch64.app.tar.gz"
+      "url": "https://github.com/elixirfuse/jasper/releases/download/v0.1.0/Jasper_aarch64.app.tar.gz"
     },
     "darwin-x86_64": {
       "signature": "",
-      "url": "https://github.com/whit3rabbit/jasper/releases/download/v0.1.0/Jasper_x64.app.tar.gz"
+      "url": "https://github.com/elixirfuse/jasper/releases/download/v0.1.0/Jasper_x64.app.tar.gz"
     },
     "linux-x86_64": {
       "signature": "",
-      "url": "https://github.com/whit3rabbit/jasper/releases/download/v0.1.0/Jasper_0.1.0_amd64.AppImage.tar.gz"
+      "url": "https://github.com/elixirfuse/jasper/releases/download/v0.1.0/Jasper_0.1.0_amd64.AppImage.tar.gz"
     },
     "windows-x86_64": {
       "signature": "",
-      "url": "https://github.com/whit3rabbit/jasper/releases/download/v0.1.0/Jasper_0.1.0_x64_en-US.msi.zip"
+      "url": "https://github.com/elixirfuse/jasper/releases/download/v0.1.0/Jasper_0.1.0_x64_en-US.msi.zip"
     }
   }
 }

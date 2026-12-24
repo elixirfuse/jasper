@@ -79,7 +79,7 @@
     "updater": {
       "pubkey": "PLACEHOLDER_NOT_A_REAL_KEY__replace_with_output_of__cargo_tauri_signer_generate__before_any_release_build",
       "endpoints": [
-        "https://github.com/whit3rabbit/jasper/releases/latest/download/latest.json"
+        "https://github.com/elixirfuse/jasper/releases/latest/download/latest.json"
       ]
     }
   }

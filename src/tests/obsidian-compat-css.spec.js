@@ -1,6 +1,6 @@
 // Static guards for src/styles/obsidian-compat.css (the Obsidian CSS variable
 // contract for plugin and theme CSS). No browser: these read the stylesheets
-// and the tracked Obsidian docs snapshot from disk.
+// and, when present, the local (gitignored) Obsidian docs snapshot from disk.
 //
 // What each guard protects:
 //   1. No name is defined both here and in jasper's own stylesheets. The compat

@@ -2,7 +2,7 @@
 
 Jasper's plugin API is **Obsidian-compatible** — community plugins written for Obsidian's `Plugin` and `Component` classes should load and run with minimal or no modification.
 
-Obsidian ground truth for this file lives in the local snapshot at `.agents/skills/obsidian-api/docs/` (1,260 pages scraped from docs.obsidian.md on 2026-12-12; refresh with `scripts/scrape_obsidian_docs.py`). Use the `obsidian-api` skill for lookups, and keep the parity snapshot section below in sync with it after every refresh.
+Obsidian ground truth for this file is [docs.obsidian.md](https://docs.obsidian.md), checked 2026-12-12. Its text is proprietary, so no copy is in this repository; `scripts/scrape_obsidian_docs.py` writes a local, gitignored one to `.agents/skills/obsidian-api/docs/`. Keep the parity snapshot section below in sync with it after every refresh.
 
 ## Table of Contents
 

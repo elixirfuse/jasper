@@ -20,7 +20,7 @@
 //! The same core is exposed over a C ABI by the `jasper-import-ffi` crate
 //! for Swift and Android hosts.
 //!
-//! [jasper]: https://github.com/whit3rabbit/jasper
+//! [jasper]: https://github.com/elixirfuse/jasper
 
 pub mod context;
 pub mod encoding;

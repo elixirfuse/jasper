@@ -7,7 +7,7 @@
 A local-first Markdown notes app that opens Obsidian vaults as they are and runs Obsidian community plugins.<br/>
 Built with Tauri v2: a Rust backend and a plain HTML, CSS and JavaScript frontend, no framework.
 
-[![CI](https://github.com/whit3rabbit/jasper/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/whit3rabbit/jasper/actions/workflows/ci.yml)
+[![CI](https://github.com/elixirfuse/jasper/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/elixirfuse/jasper/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 ![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)
@@ -69,7 +69,7 @@ There is no published release yet: `v0.1.0` is still a draft. The release workfl
 **Prerequisites:** [Rust](https://rustup.rs/), [Node.js](https://nodejs.org/) and the Tauri CLI (`cargo install tauri-cli`). Linux also needs the [Tauri system packages](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
-git clone https://github.com/whit3rabbit/jasper.git
+git clone https://github.com/elixirfuse/jasper.git
 cd jasper
 npm install
 npm run build:editor

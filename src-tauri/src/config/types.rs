@@ -257,6 +257,22 @@ impl From<serde_json::Error> for SettingsError {
     }
 }
 
+/// Saved window bounds for one vault, stored at
+/// `<app_config_dir>/<vaultId>.json`. Restored when the vault reopens.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WindowState {
+    #[serde(default)]
+    pub width: f64,
+    #[serde(default)]
+    pub height: f64,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
 #[cfg(test)]
 mod trusted_plugins_tests {
     use super::*;
@@ -334,20 +350,4 @@ mod trusted_plugins_tests {
         let back: GlobalConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(back.css_theme, "obsidian");
     }
-}
-
-/// Saved window bounds for one vault, stored at
-/// `<app_config_dir>/<vaultId>.json`. Restored when the vault reopens.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct WindowState {
-    #[serde(default)]
-    pub width: f64,
-    #[serde(default)]
-    pub height: f64,
-    #[serde(default)]
-    pub x: f64,
-    #[serde(default)]
-    pub y: f64,
-    #[serde(default)]
-    pub maximized: bool,
 }

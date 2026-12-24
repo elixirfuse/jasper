@@ -137,8 +137,16 @@ fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// Windows answers "Access is denied" when asked to open a folder, so say what
+/// is wrong first. The check on the open handle still decides.
 #[cfg(not(unix))]
 fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    if std::fs::metadata(path)?.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("not a regular file: {}", path.display()),
+        ));
+    }
     std::fs::File::open(path)
 }
 
@@ -325,7 +333,7 @@ impl SourceFolder {
                     folder.too_deep = depth + 1 > MAX_WALK_DEPTH;
                     entries.push(SourceEntry::Folder(folder));
                 } else if ft.is_file() {
-                    let file = SourceFile::on_disk(item.path()).unwrap_or_else(|_| {
+                    let mut file = SourceFile::on_disk(item.path()).unwrap_or_else(|_| {
                         let path = item.path();
                         SourceFile::new(
                             path.to_string_lossy().into_owned(),
@@ -335,6 +343,10 @@ impl SourceFolder {
                             }),
                         )
                     });
+                    // The importers compare this with the folder's path and
+                    // look for "/", which a Windows path does not have. The
+                    // loader keeps the real path.
+                    file.fullpath = child_display;
                     entries.push(SourceEntry::File(file));
                 }
             }

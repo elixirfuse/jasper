@@ -81,6 +81,12 @@ class FileSystemAdapter {
     // path -> { type, ctime, mtime, size } seen on disk, or null (seen missing).
     this._seen = new Map();
     this._queues = new Map();
+    this.url = {
+      pathToFileURL: (p) => {
+        const full = String(p ?? '').replace(/\\/g, '/').replace(/%/g, '%25').replace(/#/g, '%23').replace(/\?/g, '%3F');
+        return new URL('file://' + (full.startsWith('/') ? '' : '/') + full);
+      },
+    };
   }
   // One change at a time per path, in call order. Each one is a check and then
   // a write (append: read, then write), so two started together both created
@@ -168,6 +174,7 @@ class FileSystemAdapter {
   }
   getName() { return 'jasper-fs'; }
   getBasePath() { return this.app._vaultRoot || ''; }
+  get basePath() { return this.getBasePath(); }
   // The file:// URL of a vault path (a TFile is accepted too).
   getFilePath(path) {
     let full = this.getFullPath(typeof path === 'string' ? path : path?.path);

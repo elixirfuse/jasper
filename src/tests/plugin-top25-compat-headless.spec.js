@@ -137,7 +137,7 @@ test('a leaf a plugin creates in its own WorkspaceSplit opens files in that leaf
     type: 'markdown',
     file: 'Embedded.md',
     data: 'note body',
-    viewState: { type: 'markdown', state: { file: 'Embedded.md' } },
+    viewState: { type: 'markdown', state: { file: 'Embedded.md', mode: 'source', source: false } },
     opened: 0,
     workspaceUntouched: true,
     splitClass: 'workspace-split mod-vertical',

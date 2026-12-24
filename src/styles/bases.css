@@ -138,3 +138,8 @@
 }
 .base-card[draggable="true"] { cursor: grab; }
 .base-card.dragging { opacity: 0.5; }
+
+/* A plugin's Bases view fills the pane and scrolls by itself
+   (obsidian/bases_host.js). */
+.base-table-container:has(> .bases-view) { height: 100%; }
+.bases-view { position: relative; height: 100%; overflow: auto; }

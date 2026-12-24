@@ -306,6 +306,9 @@ function _installObsidianDomHelpers() {
   function instanceOf(type) { return this instanceof type; }
   _defineHelper(NodeP, 'instanceOf', instanceOf);
   _defineHelper(UIEvent.prototype, 'instanceOf', instanceOf);
+  _defineGetter(UIEvent.prototype, 'targetNode', function () { return this.target instanceof Node ? this.target : null; });
+  _defineGetter(UIEvent.prototype, 'win', function () { return this.view || this.targetNode?.win || window; });
+  _defineGetter(UIEvent.prototype, 'doc', function () { return this.win.document; });
 
   // Obsidian moves views between its own windows. Jasper's pop-outs are
   // separate webviews, so a node never migrates: return the unsubscribe only.

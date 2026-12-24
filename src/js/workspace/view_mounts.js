@@ -147,7 +147,7 @@ registerView('base', {
     // Leaving a graph/canvas tab in this leaf: drop their per-leaf state
     // (mirrors the teardown calls the other special views make).
     _teardownGraph(leafId);
-    disposeCanvasLeaf(leafId);
+    disposeCanvasLeaf(leafId, true);
     _loadBaseTab(leafId, tab);
   },
   icon: TAB_ICONS.base,

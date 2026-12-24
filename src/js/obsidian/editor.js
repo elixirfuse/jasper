@@ -266,7 +266,11 @@ class Editor {
   exec(command) {
     if (!this.cm) return;
     const cmds = window.JasperEditor?.modules?.['@codemirror/commands'];
+    const lang = window.JasperEditor?.modules?.['@codemirror/language'];
     const map = {
+      toggleFold: lang?.toggleFold,
+      foldAll: lang?.foldAll,
+      unfoldAll: lang?.unfoldAll,
       goStart: cmds?.cursorDocStart,
       goEnd: cmds?.cursorDocEnd,
       goUp: cmds?.cursorLineUp,
@@ -287,6 +291,31 @@ class Editor {
     };
     const fn = map[command];
     if (typeof fn === 'function') fn(this.cm);
+  }
+
+  // Undocumented; Editing Toolbar's list buttons.
+  indentList() { this.exec('indentMore'); }
+  unindentList() { this.exec('indentLess'); }
+
+  // Enter in Kanban's card editor: the next list item, or out of the list when
+  // the item is empty. Outside a list, a new line with the same indent.
+  newlineAndIndentContinueMarkdownList() {
+    if (!this.cm) return;
+    const { main } = this.cm.state.selection;
+    const line = this.cm.state.doc.lineAt(main.head);
+    const item = /^(\s*)(?:([-*+])|(\d{1,9})([.)]))(\s+)(\[.\]\s+)?/.exec(line.text);
+    if (!item || main.head - line.from < item[0].length) { this.exec('newlineAndIndent'); return; }
+    if (main.empty && item[0].length === line.text.length) {
+      this.cm.dispatch({ changes: { from: line.from, to: line.to }, userEvent: 'input' });
+      return;
+    }
+    const marker = item[2] || `${Number(item[3]) + 1}${item[4]}`;
+    const insert = `\n${item[1]}${marker}${item[5]}${item[6] ? '[ ] ' : ''}`;
+    this.cm.dispatch({
+      changes: { from: main.from, to: main.to, insert },
+      selection: { anchor: main.from + insert.length },
+      scrollIntoView: true, userEvent: 'input',
+    });
   }
 
   // Obsidian's runtime Editor has these though obsidian.d.ts does not list

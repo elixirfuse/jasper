@@ -63,6 +63,7 @@ async function _initCorePluginsPanel() {
       state.corePluginStates = Object.assign({}, states);
       if (typeof mountSidebarViews === 'function') mountSidebarViews();
       syncCorePluginUi();
+      window.__pluginApp?.internalPlugins?.trigger?.('change');
       api.setCorePlugins(states).catch(err => {
         console.error('[settings] setCorePlugins failed', err);
       });

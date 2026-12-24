@@ -195,7 +195,9 @@ function mountCanvasScene(leafId, sceneEl, containerEl, model, opts) {
   }
 }
 
-function disposeCanvasLeaf(leafId) {
+// `keepBase`: the leaf goes on showing a base, whose plugin view may stay.
+function disposeCanvasLeaf(leafId, keepBase) {
+  if (!keepBase) window._disposeBasesHost?.(leafId);
   const state = CANVAS_STATE.get(leafId);
   if (!state) return;
   // Commit an in-progress edit AND write any pending debounced save now: the

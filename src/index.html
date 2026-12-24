@@ -214,7 +214,7 @@
         <!-- Workspace split-tree mount (EH-0013): renderWorkspaceTree() in
              views.js recursively populates this from state.workspace, cloning
              #workspace-leaf-template per leaf. Empty until first render. -->
-        <main class="workspace-root-mount workspace mod-root" id="workspace-root-mount"></main>
+        <main class="workspace-root-mount workspace mod-vertical mod-root" id="workspace-root-mount"></main>
 
         <!-- Right resize handle + right sidebar (EH-0013 §6 right-sidedock).
              Collapsed by default — see state.rightPanelOpen and
@@ -951,6 +951,16 @@
   <script src="js/obsidian/hotkeys.js"></script>
   <script src="js/obsidian/dom.js"></script>
   <script src="js/obsidian/obsidian.js"></script>
+  <script src="js/obsidian/workspace_extra.js"></script>
+  <script src="js/obsidian/metadata_extra.js"></script>
+  <script src="js/obsidian/fold_drag.js"></script>
+  <script src="js/obsidian/hover_popover.js"></script>
+  <script src="js/obsidian/secret_component.js"></script>
+  <script src="js/obsidian/math.js"></script>
+  <script src="js/obsidian/bases_values.js"></script>
+  <script src="js/obsidian/bases_formula.js"></script>
+  <script src="js/obsidian/bases_api.js"></script>
+  <script src="js/obsidian/bases_host.js"></script>
   <script src="js/plugins/node_events.js"></script>
   <script src="js/plugins/node_crypto.js"></script>
   <script src="js/plugins/node_polyfills.js"></script>

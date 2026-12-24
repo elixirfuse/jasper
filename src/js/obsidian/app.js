@@ -20,6 +20,11 @@ class WorkspaceRibbon {
   onChange(_save) {
     for (const item of this._items) item.el.style.display = item.hidden ? 'none' : '';
   }
+  // Editing Toolbar hides the whole strip while it is in full-screen focus.
+  // Session-only. The right side has no strip in Jasper.
+  get containerEl() { return this._side === 'left' ? document.getElementById('ribbon') : null; }
+  hide() { this.containerEl?.style.setProperty('display', 'none'); }
+  show() { this.containerEl?.style.removeProperty('display'); }
   addRibbonItemButton(pluginId, el) {
     el.dataset.pluginIcon = pluginId;
     const container = this._side === 'left'
@@ -77,8 +82,10 @@ class Workspace extends Events {
     // Each split is its own root, as in Obsidian. Excalidraw patches
     // WorkspaceLeaf.getRoot to call getRoot() on the split it returns, so
     // without these every leaf.getRoot() threw (Notebook Navigator's view).
-    const selfRoot = { getRoot() { return this; }, getContainer() { return this; } };
-    this.rootSplit = { ...selfRoot, id: 'root', type: 'split' };
+    // `doc` and `win`: Copilot, Outliner and Notebook Navigator attach their
+    // listeners to the document of a leaf's container.
+    const selfRoot = { doc: document, win: window, getRoot() { return this; }, getContainer() { return this; } };
+    this.rootSplit = { ...selfRoot, id: 'root', type: 'split', get containerEl() { return document.getElementById('workspace-root-mount'); } };
     // Smart Connections and Excalidraw open a closed sidebar with toggle().
     const sidedock = {
       ...selfRoot,
@@ -94,8 +101,9 @@ class Workspace extends Events {
   get layoutReady() {
     return this._layoutReady;
   }
+  // Not getLeaf(false): that one leaves a pinned tab alone.
   get activeLeaf() {
-    return this.getLeaf(false);
+    return typeof window._getLeaf === 'function' ? window._getLeaf(false) : null;
   }
   getLeavesOfType(viewType) {
     if (typeof window._getLeavesOfType === 'function') {
@@ -115,9 +123,10 @@ class Workspace extends Events {
     }
     return null;
   }
-  getLeaf(mode) {
+  getLeaf(mode, direction) {
+    if (!mode) return this.getUnpinnedLeaf();
     if (typeof window._getLeaf === 'function') {
-      return window._getLeaf(mode);
+      return window._getLeaf(mode, direction);
     }
     return null;
   }
@@ -134,10 +143,11 @@ class Workspace extends Events {
     return this.getLeaf(true);
   }
   getMostRecentLeaf(_root) {
-    return this.getLeaf(false);
+    return this.activeLeaf;
   }
-  getUnpinnedLeaf(_type) {
-    return this.getLeaf(false);
+  // Replaced by workspace_extra.js, which knows about pinned tabs.
+  getUnpinnedLeaf() {
+    return this.activeLeaf;
   }
   // Documented Workspace members (previously absent). getLeafById matches
   // against the bridge's WorkspaceLeaf objects (root + sidebar); null when no
@@ -206,7 +216,7 @@ class Workspace extends Events {
     }
   }
   // `parent`: one of the splits above or a plugin's own. Homepage passes
-  // `floatingSplit`, which Jasper does not have: no leaves.
+  // `floatingSplit`, which is always empty here: no leaves.
   iterateLeaves(parent, callback) {
     if (parent === this.rootSplit) this.iterateRootLeaves(callback);
     else if (parent === this.leftSplit || parent === this.rightSplit) {
@@ -304,6 +314,12 @@ class Workspace extends Events {
   }
 }
 
+// Gives an object literal Obsidian's Events methods and keeps its getters.
+function _withEvents(target) {
+  target._listeners = Object.create(null);
+  return Object.setPrototypeOf(target, Events.prototype);
+}
+
 // ── Core plugins (app.internalPlugins) ─────────────────────────────────
 
 // Obsidian's core-plugin ids (docs/VAULT.md), plus `markdown-importer`, the
@@ -314,7 +330,7 @@ const _OBSIDIAN_CORE_PLUGIN_IDS = [
   'daily-notes', 'templates', 'note-composer', 'command-palette', 'slash-command',
   'editor-status', 'bookmarks', 'zk-prefixer', 'random-note', 'outline',
   'word-count', 'slides', 'audio-recorder', 'workspaces', 'file-recovery',
-  'publish', 'sync', 'bases', 'webviewer', 'markdown-importer',
+  'publish', 'sync', 'bases', 'webviewer', 'markdown-importer', 'starred',
 ];
 // Ids that differ in Jasper (docs/VAULT.md table); null = no Jasper
 // equivalent, so the plugin always reports disabled. Unlisted ids match.
@@ -332,6 +348,9 @@ const _OBSIDIAN_TO_JASPER_CORE_ID = {
   'properties': 'properties-view',
   'markdown-importer': 'format-converter',
   'editor-status': null,
+  // Bookmarks' predecessor, which Obsidian still lists as disabled. Iconize
+  // reads `.enabled` off it without a check.
+  'starred': null,
 };
 
 // The canvas core plugin's view creator and Component state, as Excalidraw's
@@ -395,6 +414,27 @@ function _coreInstance(cid) {
       },
     });
   }
+  if (cid === 'global-search') {
+    inst.openGlobalSearch = (query) => { if (typeof _runVaultSearch === 'function') _runVaultSearch(String(query ?? '')); };
+  }
+  if (cid === 'file-explorer') {
+    inst.revealInFolder = (file) => window._fileExplorerLeaf?.(window.__pluginApp)?.view.revealInFolder(file);
+  }
+  if (cid === 'workspaces') {
+    // Homepage lists these and can open one as the home page.
+    Object.defineProperty(inst, 'workspaces', {
+      enumerable: true,
+      get() { return typeof _savedLayouts === 'function' ? { ..._savedLayouts() } : {}; },
+    });
+    inst.loadWorkspace = (name) => (typeof applyWorkspaceLayout === 'function' ? applyWorkspaceLayout(name) : undefined);
+  }
+  if (cid === 'bases') {
+    // View type id -> registration (TaskNotes removes its own from here).
+    Object.defineProperty(inst, 'registrations', {
+      enumerable: true,
+      get() { return window.__pluginApp?.viewRegistry?._basesViews || {}; },
+    });
+  }
   return inst;
 }
 
@@ -448,10 +488,9 @@ function _markdownEditorBase() {
       if (!m) return; // no editor bundle (headless fixture without it)
       const { EditorView } = m['@codemirror/view'];
       const { EditorState } = m['@codemirror/state'];
-      this.cm = new EditorView({
-        state: EditorState.create({ doc: '', extensions: this.buildLocalExtensions() }),
-        parent: this.containerEl,
-      });
+      // buildLocalExtensions waits for the first set(): Tasks and TaskNotes read
+      // `this.options` in it, which they assign after super().
+      this.cm = new EditorView({ state: EditorState.create({ doc: '' }), parent: this.containerEl });
       this.editor = typeof Editor === 'function' ? new Editor(this.cm, this) : null;
     }
     get activeCM() { return this.cm; }
@@ -469,9 +508,19 @@ function _markdownEditorBase() {
     onUpdate(_update, _changed) {}
     getFile() { return this.owner?.file || null; }
     get() { return this.cm ? this.cm.state.doc.toString() : ''; }
-    set(data, _clear) {
+    // `clear`: a new document, without the undo history of the last one.
+    set(data, clear) {
       if (!this.cm) return;
-      this.cm.dispatch({ changes: { from: 0, to: this.cm.state.doc.length, insert: String(data ?? '') } });
+      const { EditorState, Transaction } = window.JasperEditor.modules['@codemirror/state'];
+      const fresh = clear || !this._configured;
+      if (fresh) {
+        this._configured = true;
+        this.cm.setState(EditorState.create({ doc: '', extensions: this.buildLocalExtensions() }));
+      }
+      this.cm.dispatch({
+        changes: { from: 0, to: this.cm.state.doc.length, insert: String(data ?? '') },
+        annotations: fresh ? Transaction.addToHistory.of(false) : [],
+      });
     }
     focus() { this.cm?.focus(); }
     destroy() {
@@ -671,6 +720,12 @@ class App {
       get properties() { return ws._propertyTypes; },
       getAllProperties() { return { ...ws._propertyTypes }; },
       setType(name, type) { this.registerPropertyType(name, type); },
+      // The type set for a property, else null. `types.json` is read when the
+      // app is synced with the vault (_syncFromJasper).
+      getAssignedWidget(name) {
+        const key = typeof name === 'string' ? name.trim().toLowerCase() : '';
+        return this.getTypeInfo(name).expected?.type || (key && ws._assignedTypes?.[key]) || null;
+      },
     };
 
     this.fileManager = {
@@ -689,6 +744,13 @@ class App {
         const joined = dir ? `${dir}/${fileWithExt}` : fileWithExt;
         const rel = typeof normalizePath === 'function' ? normalizePath(joined) : joined.replace(/\/+/g, '/');
         return await ws.vault.create(rel === '/' ? fileWithExt : rel, content);
+      },
+      // As Obsidian's: a free name, and the folder is created when missing.
+      async createNewFile(folder, name = 'Untitled', extension = 'md', content = '') {
+        const dir = _normVaultRel(typeof folder === 'string' ? folder : (folder?.path || ''));
+        if (dir && !ws.vault.getFolderByPath(dir)) await ws.vault.createFolder(dir);
+        const stem = String(name || '').trim() || 'Untitled';
+        return await ws.vault.create(ws.vault.getAvailablePath(dir ? `${dir}/${stem}` : stem, extension), content);
       },
       async createNewMarkdownFile(folder, filename = 'Untitled', content = '') {
         return await this.createNewNote(folder, filename, content);
@@ -808,6 +870,11 @@ class App {
         }
         return await this.trashFile(file);
       },
+      promptForFileDeletion(file) { return this.promptForDeletion(file); },
+      async promptForFileRename(file) {
+        if (!file?.path || typeof startRename !== 'function') return;
+        await startRename({ type: file instanceof TFolder ? 'folder' : 'file' }, file.path);
+      },
     };
 
     this.vault.configDir = '.jasper';
@@ -907,7 +974,30 @@ class App {
           window.openSettings(own ? `plugin:${tab.id}` : (tab?.id || 'general'));
         }
       },
-      openTabById(id) { this.open({ id }); },
+      // Returns the tab, as Obsidian does: TaskNotes calls update() on it.
+      openTabById(id) {
+        this.open({ id });
+        return this.findTabById(id);
+      },
+      findTabById(id) { return this._tabs.find(t => t.id === id) || null; },
+      get activeTab() {
+        return typeof _shownPluginTab !== 'undefined' ? _shownPluginTab : null;
+      },
+      // Sub-pages of a plugin's settings, by name or as a SettingPage object
+      // (settings_declarative.js). null when the tab or a page is not there.
+      openPagePath(tabId, names) {
+        const tab = this.findTabById(tabId);
+        if (!tab?._hasPages?.(names)) return null;
+        this.openTabById(tabId);
+        tab._openPages([...names]);
+        return tab;
+      },
+      navigateToPage(tab, names) { return tab ? this.openPagePath(tab.id, names) : null; },
+      openPage(page) { return !!this.activeTab?._openPageObject?.(page); },
+      closePage() { this.activeTab?._closePage?.(); },
+      scrollToDefinition(tab, definition) {
+        tab?.getElementForDefinition?.(definition)?.scrollIntoView({ block: 'center' });
+      },
       // Obsidian's names: Smart Connections reads pluginTabs; Copilot,
       // Excalidraw and Importer call close().
       get pluginTabs() { return this._tabs; },
@@ -915,14 +1005,19 @@ class App {
     };
     this.viewRegistry = {
       _views: {},
-      // Recorded only: Jasper's Bases renderer does not draw plugin views.
+      get viewByType() { return this._views; }, // Obsidian's name
+      // View type of a .base view -> registration, drawn by bases_host.js.
       _basesViews: Object.create(null),
       registerBasesView(id, registration) {
         if (!id || typeof registration?.factory !== 'function' || this._basesViews[id]) return false;
         this._basesViews[id] = registration;
+        window._basesViewsChanged?.(id); // an open base may be waiting for it
         return true;
       },
-      unregisterBasesView(id) { delete this._basesViews[id]; },
+      unregisterBasesView(id) {
+        delete this._basesViews[id];
+        window._basesViewsChanged?.(id);
+      },
       registerView(type, viewCreator) {
         this._views[type] = viewCreator;
         if (typeof window._registerPluginView === 'function') {
@@ -966,6 +1061,7 @@ class App {
           }
         }
         this._views = {};
+        for (const id of Object.keys(this._basesViews)) this.unregisterBasesView(id);
       },
     };
     this.markdownPostProcessors = [];
@@ -1028,6 +1124,9 @@ class App {
     }
     this.internalPlugins = {
       plugins: internalPluginsMap,
+      get config() {
+        return Object.fromEntries(Object.entries(internalPluginsMap).map(([id, p]) => [id, p.enabled]));
+      },
       getPluginById(id) { return internalPluginsMap[id] || null; },
       // Obsidian: the instance when the core plugin is enabled, else null
       // (Templater reads `.options`, Recent Files `.items` off the result).
@@ -1040,6 +1139,11 @@ class App {
     this._fileList = [];
     this._resourceToken = '';
     this._vaultRoot = '';
+    // TaskNotes' calendar listens to 'change' and 'changed'. Fired by the core
+    // plugin settings and by plugin_loader.js.
+    _withEvents(this.internalPlugins);
+    _withEvents(this.plugins);
+    window._listenForHoverLinks?.(this);
   }
 
   loadLocalStorage(key) {
@@ -1094,6 +1198,11 @@ class App {
     if (!rgb) return this.vault?.getConfig?.('accentColor') || '';
     return '#' + rgb.slice(0, 3).map(c => Math.round(c).toString(16).padStart(2, '0')).join('');
   }
+  // Undocumented; Minimal Theme Settings calls both. 'obsidian' is dark,
+  // 'moonstone' light, 'system' follows the computer.
+  setTheme(name) { this.vault.setConfig('theme', name); }
+  // Obsidian applies `baseFontSize` here; setConfig already did.
+  updateFontSize() {}
   isDarkMode() {
     const root = typeof document !== 'undefined' ? document.documentElement : null;
     if (root && root.classList.contains('theme-dark')) return true;
@@ -1134,6 +1243,15 @@ class App {
     this._fileList = fileList || [];
     this._resourceToken = resourceToken || '';
     this._vaultRoot = vaultRoot || '';
+  }
+
+  // The property types the user set (.jasper/types.json), by lowercase name.
+  _loadAssignedTypes() {
+    if (!window.__TAURI__ || typeof api === 'undefined' || typeof api.getTypesConfig !== 'function') return;
+    api.getTypesConfig().then(types => {
+      this._assignedTypes = Object.assign(Object.create(null),
+        Object.fromEntries(Object.entries(types || {}).map(([name, type]) => [name.toLowerCase(), type])));
+    }).catch(() => { /* no vault: none set */ });
   }
 
   // Obsidian calls this once per launch, with the layout ready. Empty here: the

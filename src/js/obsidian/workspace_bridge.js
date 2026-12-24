@@ -21,11 +21,13 @@
   }
 
   function _toObsidianType(tabType) {
-    return tabType === 'md' ? 'markdown' : tabType;
+    return { md: 'markdown', base: 'bases' }[tabType] || tabType;
   }
 
+  window._toObsidianViewType = _toObsidianType;
+
   function _toJasperType(obsType) {
-    return obsType === 'markdown' ? 'md' : obsType;
+    return { markdown: 'md', bases: 'base' }[obsType] || obsType;
   }
 
   function _getOrCreateRootLeaf(jasperLeafId) {
@@ -253,6 +255,13 @@
       if (jType === 'md') return;
     }
     if (!tab) return;
+    if (jType === 'base') { // Jasper's own view; the state may pick one of the file's
+      const { viewName } = viewState.state || {};
+      if (tab.type !== 'base' || typeof viewName !== 'string' || viewName === tab._baseView) return;
+      tab._baseView = viewName;
+      if (typeof renderEditorForActiveTab === 'function') renderEditorForActiveTab(jasperLeafId);
+      return;
+    }
     if (tab.dirty && tab.type === 'md' && typeof saveActiveTab === 'function') {
       await saveActiveTab(tab.id, jasperLeafId);
       if (tab.dirty) return; // save failed: keep the editor and its text
@@ -491,13 +500,28 @@
     return out;
   };
 
-  window._getLeaf = function (newLeaf) {
+  // `direction` is Obsidian's, which names the divider: 'vertical' (its
+  // default) opens the new pane to the right, 'horizontal' below. Jasper's tree
+  // names the axis the panes are laid out on, so the two words swap.
+  window._splitRootLeaf = function (leafId, direction, before) {
+    if (!leafId || typeof splitLeaf !== 'function' || !state?.workspace) return null;
+    const newId = splitLeaf(state.workspace, leafId, direction === 'horizontal' ? 'vertical' : 'horizontal');
+    if (!newId) return null;
+    if (before) {
+      const path = findPath(state.workspace.root, newId);
+      const { parent, index } = path[path.length - 1];
+      parent.children.splice(index - 1, 2, parent.children[index], parent.children[index - 1]);
+    }
+    if (typeof renderWorkspaceTree === 'function') renderWorkspaceTree();
+    return _getOrCreateRootLeaf(newId);
+  };
+
+  window._getLeaf = function (newLeaf, direction) {
     const active = typeof _activeLeaf === 'function' ? _activeLeaf() : null;
     if (!active) return _allRootLeaves()[0] || null;
-    if (newLeaf === 'split' && typeof splitLeaf === 'function' && state?.workspace) {
-      const newId = splitLeaf(state.workspace, active.id, 'vertical');
-      if (typeof renderWorkspaceTree === 'function') renderWorkspaceTree();
-      return _getOrCreateRootLeaf(newId);
+    if (newLeaf === 'split') {
+      const leaf = window._splitRootLeaf(active.id, direction);
+      if (leaf) return leaf;
     }
     // 'window' too: plugins cannot open a Jasper pop-out, and the current pane
     // (the fallback below) would lose the note it shows.

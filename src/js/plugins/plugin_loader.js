@@ -309,6 +309,7 @@ async function _loadOnePluginInner(id, dir, app, gen) {
       await instance.load();
       if (cancelled()) { _teardownCancelledLoad(id, instance); return; }
       console.log(`[plugins] loaded: ${id} (${manifest?.name || id})`);
+      app?.plugins?.trigger?.('changed');
     } catch (err) {
       console.error(`[plugins] ${id}: onload() threw`, err);
       // Roll back injected CSS and partial registrations so failed plugins don't leak.
@@ -344,6 +345,7 @@ async function _unloadOnePlugin(id) {
   if (instance._isWorkerHost) await unloading;
 
   console.log(`[plugins] unloaded: ${id}`);
+  window.__pluginApp?.plugins?.trigger?.('changed');
 }
 
 // ── Code evaluation ─────────────────────────────────────────────────────

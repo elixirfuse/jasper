@@ -124,6 +124,7 @@ function mountEditor(leafId, docText) {
   });
   if (!host.dataset.pluginMenuBound) {
     host.dataset.pluginMenuBound = '1';
+    _offerPasteAndDrop(host, leafId);
     host.addEventListener('contextmenu', (e) => {
       const ws = window.__pluginApp?.workspace;
       if (!ws || typeof Menu !== 'function') return;
@@ -154,6 +155,22 @@ function mountEditor(leafId, docText) {
     }
   }
   return handle;
+}
+
+// Plugins get a paste or a drop before the editor does (Obsidian's
+// `editor-paste` and `editor-drop`). One that calls preventDefault() has dealt
+// with it: Jasper's own handling must not add the text a second time.
+function _offerPasteAndDrop(host, leafId) {
+  for (const type of ['paste', 'drop']) {
+    host.addEventListener(type, (e) => {
+      const ws = window.__pluginApp?.workspace;
+      if (e.defaultPrevented || !ws?._listeners?.[`editor-${type}`]?.length) return;
+      const view = window._getRootLeafById?.(leafId)?.view;
+      if (!view?.editor?.cm) return;
+      ws.trigger(`editor-${type}`, e, view.editor, view);
+      if (e.defaultPrevented) e.stopPropagation();
+    }, true);
+  }
 }
 
 window._reconfigurePluginEditorExtensions = function _reconfigurePluginEditorExtensions(exts) {
@@ -413,6 +430,8 @@ function onEditorDocChange(leafId, doc) {
     const mdView = window.__pluginApp.workspace.getActiveViewOfType?.(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
     if (mdView?.editor?.cm) {
       window.__pluginApp.workspace.trigger('editor-change', mdView.editor, mdView);
+      // The unsaved text, for views that follow a note while it is typed in.
+      if (mdView.file) window.__pluginApp.workspace.trigger('quick-preview', mdView.file, doc);
     }
   }
   if (typeof window._triggerEditorSuggests === 'function') {

@@ -28,6 +28,13 @@ class MetadataCache extends Events {
     this.unresolvedLinks = Object.create(null);
   }
 
+  // frontmatterLinks is there only when a property holds a link, as in Obsidian.
+  _setFrontmatter(cache, frontmatter) {
+    cache.frontmatter = frontmatter;
+    const links = typeof _frontmatterLinks === 'function' ? _frontmatterLinks(frontmatter) : [];
+    if (links.length) cache.frontmatterLinks = links;
+  }
+
   _hydrateDto(dto) {
     if (!dto || typeof dto !== 'object') return null;
     let frontmatter;
@@ -45,7 +52,7 @@ class MetadataCache extends Events {
       frontmatter = { ...dto.frontmatterFallback };
     }
     const cache = {};
-    if (frontmatter) cache.frontmatter = frontmatter;
+    if (frontmatter) this._setFrontmatter(cache, frontmatter);
     if (dto.frontmatterPosition) cache.frontmatterPosition = dto.frontmatterPosition;
     if (Array.isArray(dto.headings) && dto.headings.length) cache.headings = dto.headings;
     if (Array.isArray(dto.links) && dto.links.length) cache.links = dto.links;
@@ -221,7 +228,7 @@ class MetadataCache extends Events {
       try {
         const parsed = typeof parseYaml === 'function' ? parseYaml(fmInfo.frontmatter) : null;
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          cache.frontmatter = parsed;
+          this._setFrontmatter(cache, parsed);
         }
       } catch (_) {}
       // The span ends with the closing `---` line, which starts at `to`.

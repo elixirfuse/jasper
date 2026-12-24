@@ -104,10 +104,13 @@ function closePagePreviews(fromIndex) {
   while (_previewStack.length > from) {
     const p = _previewStack.pop();
     p.el.remove();
+    p.onClose?.();
   }
 }
 
-async function openPagePreview(anchor, link) {
+// `onOpen` gets the stack entry; its `onClose` runs when the box goes away
+// (obsidian/hover_popover.js).
+async function openPagePreview(anchor, link, onOpen) {
   if (!window.__TAURI__) return;
   // Depth = 1 + the popover the anchor lives in (or 0 for page anchors).
   const parentIdx = _previewStack.findIndex(p => p.el.contains(anchor));
@@ -125,7 +128,10 @@ async function openPagePreview(anchor, link) {
   body.className = 'page-preview-body reading-view-body';
   el.appendChild(body);
   document.body.appendChild(el);
-  _previewStack.push({ el, anchor, target: link.target, fromEditor: _inEditorText(anchor) });
+  const entry = { el, anchor, target: link.target, fromEditor: _inEditorText(anchor) };
+  _previewStack.push(entry);
+  onOpen?.(entry);
+  if (!el.isConnected) return;
   _positionPreview(el, anchor);
 
   if (!path) {

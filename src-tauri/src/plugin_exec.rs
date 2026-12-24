@@ -110,12 +110,19 @@ const LEVEL4_PROGRAMS: &[&str] = &[
     "cscript",
     "claude",
     "codex",
+    "opencode",
+    "grok",
     "env",
     "xargs",
     "find",
     "awk",
     "sed",
 ];
+
+/// Listed only after the mild question could already have saved their bare
+/// path, so that path must not count as full access (see `grant_key`). A name
+/// added to [`LEVEL4_PROGRAMS`] goes here too.
+const LISTED_LATER: &[&str] = &["opencode", "grok"];
 
 #[cfg(unix)]
 const FALLBACK_BIN_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
@@ -332,7 +339,9 @@ impl ResolvedProgram {
     /// for `python3.15` after the mild question must not count as full access.
     pub fn grant_key(&self) -> String {
         let canon = self.canon.to_string_lossy();
-        if self.level == ExecLevel::Program || is_listed(&self.canon) {
+        let name = file_name_lower(&self.canon);
+        let listed_later = LISTED_LATER.contains(&name.strip_suffix(".exe").unwrap_or(&name));
+        if self.level == ExecLevel::Program || (is_listed(&self.canon) && !listed_later) {
             return canon.into_owned();
         }
         match self.link.as_deref().and_then(Path::file_name) {

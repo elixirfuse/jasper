@@ -53,14 +53,10 @@ pub struct PermissionReport {
     pub requires_prompt: bool,
 }
 
-/// AI agents the run-time gate has no entry for.
-const EXTRA_AGENT_NAMES: &[&str] = &["opencode", "grok"];
-
 /// A shell, interpreter or AI agent. Asks the gate that decides this when the
 /// program is started, so this window never calls one an ordinary program.
 pub fn is_shell_or_agent(program: &str) -> bool {
     classify_program(Path::new(program), false) == ExecLevel::ShellOrInterpreter
-        || EXTRA_AGENT_NAMES.contains(&program_basename(program).as_str())
 }
 
 const IGNORED_HOSTS: &[&str] = &[

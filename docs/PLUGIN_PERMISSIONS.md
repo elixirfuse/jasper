@@ -191,7 +191,8 @@ Not in the list: what Jasper itself contacts, and other ways out of the app
    - Binaries are resolved by Rust and pinned by canonical path. Any binary
      inside the vault is refused, so a synced vault cannot supply it.
    - No implicit shell. `exec()` / `shell: true` and known shells/interpreters
-     (`sh`, `bash`, `node`, `python`, `claude`, `.cmd`, `.bat`, `.ps1`, etc.)
+     (`sh`, `bash`, `node`, `python`, `claude`, `opencode`, `grok`, `.cmd`, `.bat`,
+     `.ps1`, etc.)
      classify as Level 4 with a full-computer-access warning. So do their
      versioned files (`python3.15`, `node-22`, `claude/versions/2.1.355`),
      whether asked for by name, by path or through a link.

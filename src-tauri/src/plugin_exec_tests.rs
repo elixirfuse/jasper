@@ -385,3 +385,20 @@ fn a_process_is_refused_and_killed_when_the_vault_closed_or_the_cap_is_reached()
     assert!(refused.is_err(), "started after the vault closed");
     assert!(gone(pid));
 }
+
+/// Both used to get the mild question, which saved the bare path.
+#[test]
+fn a_mild_grant_for_an_agent_listed_later_does_not_count_as_full_access() {
+    for path in ["/opt/bin/opencode", "/opt/bin/grok", "/opt/bin/Grok.exe"] {
+        let canon = PathBuf::from(path);
+        let level = classify_program(&canon, false);
+        assert_eq!(level, ExecLevel::ShellOrInterpreter, "{path}");
+        let found = ResolvedProgram {
+            canon,
+            level,
+            link: None,
+            by_name: true,
+        };
+        assert_eq!(found.grant_key(), format!("{path} (full access)"));
+    }
+}

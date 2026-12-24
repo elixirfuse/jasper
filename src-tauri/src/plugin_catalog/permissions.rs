@@ -10,11 +10,13 @@
 //! values constructed dynamically at runtime may not appear here.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use jasper_core::security::single_line_display;
 use serde::Serialize;
 
 use super::compat::Compat;
+use crate::plugin_exec::{classify_program, ExecLevel};
 use crate::plugins::PluginManifest;
 
 const MAX_SCAN_BYTES: usize = 10 * 1024 * 1024;
@@ -40,6 +42,8 @@ pub struct PermissionItem {
     pub details: Vec<String>,
     pub more_count: usize,
     pub note: Option<String>,
+    /// Gives a shell or interpreter: the window shows it in bold red.
+    pub full_access: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -49,28 +53,15 @@ pub struct PermissionReport {
     pub requires_prompt: bool,
 }
 
-const SHELL_OR_AGENT_NAMES: &[&str] = &[
-    "sh",
-    "bash",
-    "zsh",
-    "fish",
-    "dash",
-    "cmd",
-    "powershell",
-    "pwsh",
-    "node",
-    "python",
-    "python3",
-    "ruby",
-    "perl",
-    "claude",
-    "codex",
-    "opencode",
-    "grok",
-    "osascript",
-    "wscript",
-    "cscript",
-];
+/// AI agents the run-time gate has no entry for.
+const EXTRA_AGENT_NAMES: &[&str] = &["opencode", "grok"];
+
+/// A shell, interpreter or AI agent. Asks the gate that decides this when the
+/// program is started, so this window never calls one an ordinary program.
+pub fn is_shell_or_agent(program: &str) -> bool {
+    classify_program(Path::new(program), false) == ExecLevel::ShellOrInterpreter
+        || EXTRA_AGENT_NAMES.contains(&program_basename(program).as_str())
+}
 
 const IGNORED_HOSTS: &[&str] = &[
     "w3.org",
@@ -171,6 +162,7 @@ fn make_item(
         details,
         more_count,
         note,
+        full_access: id == "shell",
     }
 }
 
@@ -620,8 +612,7 @@ fn scan_programs(
             if clean.is_empty() {
                 continue;
             }
-            let base = program_basename(&clean);
-            if SHELL_OR_AGENT_NAMES.contains(&base.as_str()) {
+            if is_shell_or_agent(raw) {
                 shells.insert(clean);
             } else {
                 programs.insert(clean);
@@ -641,7 +632,7 @@ fn scan_programs(
                         continue;
                     }
                     found_named = true;
-                    if SHELL_OR_AGENT_NAMES.contains(&base.as_str()) {
+                    if is_shell_or_agent(&arg) {
                         shells.insert(base);
                     } else {
                         programs.insert(base);
@@ -689,7 +680,7 @@ fn scan_programs(
                 if base.is_empty() {
                     continue;
                 }
-                if SHELL_OR_AGENT_NAMES.contains(&base.as_str()) {
+                if is_shell_or_agent(&arg) {
                     shells.insert(base);
                 } else {
                     programs.insert(base);

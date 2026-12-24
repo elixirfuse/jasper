@@ -114,6 +114,7 @@
     li.className = 'tp-card';
     li.dataset.severity = sev;
     li.dataset.permissionId = item.id || '';
+    if (item.full_access === true) li.dataset.fullAccess = 'true';
 
     const iconWrap = document.createElement('div');
     iconWrap.className = 'tp-card-icon';
@@ -137,6 +138,13 @@
     badge.textContent = SEVERITY_LABEL[sev] || 'Info';
     head.appendChild(badge);
     content.appendChild(head);
+
+    if (item.full_access === true) {
+      const alert = document.createElement('strong');
+      alert.className = 'tp-card-alert';
+      alert.textContent = 'Gives full access to your computer';
+      content.appendChild(alert);
+    }
 
     if (item.summary) {
       const summary = document.createElement('p');

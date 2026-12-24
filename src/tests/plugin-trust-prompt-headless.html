@@ -93,7 +93,7 @@
       changed: false,
       risk_level: 'high',
       permissions: [
-        { id: 'shell', icon: 'terminal', severity: 'high', title: 'Run shell commands', summary: 'Shell.', details: ['sh', 'node'], more_count: 0, note: 'Blocked today.' },
+        { id: 'shell', icon: 'terminal', severity: 'high', title: 'Run shell commands', summary: 'Shell.', details: ['sh', 'node'], more_count: 0, note: 'Blocked today.', full_access: true },
         { id: 'certificates', icon: 'shield-alert', severity: 'high', title: 'Bypass HTTPS certificate checks', summary: 'TLS.', details: ['rejectUnauthorized: false'], more_count: 0, note: null },
         { id: 'local_network', icon: 'server', severity: 'high', title: 'Local network', summary: 'Local.', details: ['localhost:11434'], more_count: 0, note: null },
         { id: 'external_domains', icon: 'globe', severity: 'medium', title: 'External websites & APIs', summary: 'Domains.', details: domains, more_count: 2, note: null },
@@ -121,6 +121,34 @@
       'moreChips=' + moreChips.length);
     assert('high-risk CTA class applied to Trust button',
       doc.getElementById('tp-trust').classList.contains('tp-btn-high-risk'));
+
+    // 2b. Only shell access is bold red, and readable in every theme
+    const lum = c => { // sRGB channels through a canvas: themes use hex and oklch
+      const g = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      g.fillStyle = c; g.fillRect(0, 0, 1, 1);
+      const [r, gr, b] = [...g.getImageData(0, 0, 1, 1).data].map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * r + 0.7152 * gr + 0.0722 * b;
+    };
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    const shellCard = doc.querySelector('[data-permission-id="shell"]');
+    const tlsTitle = doc.querySelector('[data-permission-id="certificates"] .tp-card-title');
+    const alertEl = shellCard.querySelector('.tp-card-alert');
+    assert('only the shell card says it gives full access',
+      alertEl?.textContent === 'Gives full access to your computer' && doc.querySelectorAll('.tp-card-alert').length === 1);
+    const rootEl = doc.documentElement;
+    const seen = [rootEl.dataset.theme, rootEl.className];
+    for (const theme of ['jasper', 'slate', 'obsidian', 'shadcn']) {
+      for (const scheme of ['dark', 'light']) {
+        rootEl.dataset.theme = theme; rootEl.className = 'theme-' + scheme;
+        const css = el => win.getComputedStyle(el);
+        const title = css(shellCard.querySelector('.tp-card-title'));
+        const r = ratio(title.color, css(shellCard).backgroundColor);
+        assert(`shell access is bold red and readable (${theme} ${scheme})`,
+          title.fontWeight === '700' && title.color !== css(tlsTitle).color && css(alertEl).color === title.color && r >= 4.5,
+          `${title.color} ${r.toFixed(2)}`);
+      }
+    }
+    [rootEl.dataset.theme, rootEl.className] = seen;
 
     // 3. Code-changed mode
     win.__jasperTrustPrompt.render({

@@ -443,3 +443,22 @@ fn permissions_swapped_while_the_dialog_is_open_are_not_trusted() {
     assert!(result.is_err());
     assert_eq!(f.pin(), None);
 }
+
+#[test]
+fn a_kept_shell_permission_counts_as_full_access() {
+    for grant in [
+        "/bin/zsh",
+        "/usr/bin/python3.13",
+        "/opt/tool (full access)",
+        "/usr/bin/busybox (started as sh)",
+    ] {
+        assert!(grants_full_access(grant), "{grant}");
+    }
+    for grant in [
+        "/opt/homebrew/bin/git",
+        "/home/u/.cargo/bin/rustup (started as cargo)",
+        "/Applications/Tool (beta)/bin/git",
+    ] {
+        assert!(!grants_full_access(grant), "{grant}");
+    }
+}

@@ -302,6 +302,18 @@ html, body.tp-shell {
   line-height: 1.3;
 }
 
+/* A shell or interpreter: the one permission that reaches everything. */
+.tp-card[data-full-access] .tp-card-title,
+.tp-card-alert {
+  color: var(--destructive);
+  font-weight: 700;
+}
+.tp-card-alert {
+  display: block;
+  margin-top: 5px;
+  font-size: var(--font-size-sm);
+}
+
 .tp-card-badge {
   flex-shrink: 0;
   font-size: 11px;

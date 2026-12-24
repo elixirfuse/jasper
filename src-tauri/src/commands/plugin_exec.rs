@@ -140,9 +140,14 @@ pub(crate) fn exec_dialog_message(
             "This gives FULL access to your computer — files, network, and other apps. Other enabled plugins could also use this permission.",
         ),
     };
-    format!(
-        "{heading}\n\nPlugin: {plugin_disp}\nProgram: {prog_disp}\nArguments: {args_line}\nFolder: {cwd_disp}\n\n{warning}"
-    )
+    let facts = format!(
+        "Plugin: {plugin_disp}\nProgram: {prog_disp}\nArguments: {args_line}\nFolder: {cwd_disp}"
+    );
+    match level {
+        ExecLevel::Program => format!("{heading}\n\n{facts}\n\n{warning}"),
+        // A system alert has no colour, so what a shell can do comes first.
+        ExecLevel::ShellOrInterpreter => format!("{warning}\n\n{heading}\n\n{facts}"),
+    }
 }
 
 fn is_exec_granted(state: &VaultSession, vault_id: &str, plugin: &str, canon: &str) -> bool {
@@ -523,7 +528,10 @@ mod tests {
             Path::new("/vault"),
             ExecLevel::ShellOrInterpreter,
         );
-        assert!(l4.contains("FULL access to your computer"), "{l4}");
+        assert!(
+            l4.starts_with("This gives FULL access to your computer"),
+            "{l4}"
+        );
     }
 
     #[test]

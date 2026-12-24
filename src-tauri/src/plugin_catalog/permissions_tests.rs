@@ -243,3 +243,37 @@ fn jasper_exec_call_without_child_process_triggers_programs() {
     let prog = r.items.iter().find(|i| i.id == "programs").unwrap();
     assert!(prog.details.contains(&"git".to_owned()));
 }
+
+#[test]
+fn every_shell_the_gate_knows_is_shown_as_shell_access() {
+    for program in [
+        "zsh",
+        "env",
+        "ksh",
+        "deno",
+        "php",
+        "awk",
+        "/bin/csh",
+        "python3.13",
+        "run.cmd",
+        "opencode",
+    ] {
+        let mut m = manifest("tool", false);
+        m.jasper = Some(crate::plugins::JasperManifestMeta {
+            permissions: crate::plugins::JasperManifestPermissions {
+                exec: vec![program.into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let r = run(&m, "module.exports = 1;");
+        let shell = r.items.iter().find(|i| i.id == "shell");
+        assert!(shell.is_some_and(|i| i.full_access), "{program}: {r:?}");
+        assert!(!r.items.iter().any(|i| i.id == "programs"), "{program}");
+    }
+    let git = run(
+        &manifest("t", false),
+        r#"require("jasper").exec.run("git", []);"#,
+    );
+    assert!(git.items.iter().all(|i| !i.full_access), "{git:?}");
+}

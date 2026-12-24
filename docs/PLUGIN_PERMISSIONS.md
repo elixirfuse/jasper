@@ -80,7 +80,11 @@ true (trusted) or false (you declined)
 The isolated review window (`plugin-trust-*` loading static `trust-prompt.html`)
 uses its own locked-down capability (`capabilities/plugin-trust-prompt.json`),
 is restricted by `nav_policy.rs` to `/trust-prompt.html` only, and renders
-text exclusively via `textContent` with allowlisted Lucide icons. Detected
+text exclusively via `textContent` with allowlisted Lucide icons. Shell,
+interpreter and AI agent access is written in bold red ("Gives full access to
+your computer"), also when an update would keep such a permission; it is decided
+by the same rule as the Level 4 dialog. The Level 3/4 dialog itself is a system
+alert, which has no colour, so at Level 4 the warning is its first line. Detected
 categories include: shell commands/interpreters/AI agents, external programs
 (including `jasper.exec` and `manifest.jasper.permissions.exec`),
 certificates/TLS overrides, local/private network access, external web domains

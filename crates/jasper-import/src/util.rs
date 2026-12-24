@@ -286,6 +286,11 @@ fn chars_available(parent_path: &str, is_windows: bool) -> usize {
     MIN_NAME_CHARS.max(WINDOWS_PATH_CHARS.saturating_sub(used + NAME_TAIL_CHARS))
 }
 
+/// Whether the folder a note lands in can decide where `name` is cut.
+pub(crate) fn name_depends_on_folder(name: &str) -> bool {
+    windows_paths() && utf16_len(name) > MIN_NAME_CHARS
+}
+
 /// Cut a name to a UTF-16 character budget and a UTF-8 byte budget without
 /// splitting a character, then prefer ending at a space when the cut lands
 /// past the halfway mark.

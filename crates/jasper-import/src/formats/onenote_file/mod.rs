@@ -36,6 +36,7 @@ use crate::options::{DuplicateHandling, ImportOptions};
 use crate::time::FileTimes;
 use crate::util;
 use crate::vault::{base_name, VaultWriter};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use cabinet::CabinetLimits;
@@ -112,19 +113,22 @@ impl FormatImporter for OneNoteFileImporter {
             }
         }
 
-        for file in picked {
+        let run = OneNoteRun {
+            ctx,
+            base: &base,
+            vault,
+            duplicates: opts.duplicates,
+            reader_options: &reader_options,
+            limits: &limits,
+            picked: &picked,
+            out_folder: &folder,
+            all_names: OnceCell::new(),
+        };
+        for file in &picked {
             if ctx.should_stop() {
                 return Ok(());
             }
-            let run = OneNoteRun {
-                ctx,
-                base: &base,
-                vault,
-                duplicates: opts.duplicates,
-                reader_options: &reader_options,
-                limits: &limits,
-            };
-            match run.import_file(file, &folder) {
+            match run.import_file(file) {
                 Ok(()) => {}
                 Err(err) => run.report_error(&file.fullpath, err),
             }
@@ -161,6 +165,11 @@ struct OneNoteRun<'a> {
     duplicates: DuplicateHandling,
     reader_options: &'a ReaderOptions,
     limits: &'a CabinetLimits,
+    /// Every file of the run and the folder its sections land in.
+    picked: &'a [&'a SourceFile],
+    out_folder: &'a str,
+    /// See [`OneNoteRun::name_in_any_section`].
+    all_names: OnceCell<HashMap<String, String>>,
 }
 
 impl OneNoteRun<'_> {
@@ -187,11 +196,7 @@ impl OneNoteRun<'_> {
     }
 
     /// Opens one picked file and imports every section it holds.
-    fn import_file(
-        &self,
-        file: &SourceFile,
-        out_folder: &str,
-    ) -> std::result::Result<(), OneNoteRunError> {
+    fn import_file(&self, file: &SourceFile) -> std::result::Result<(), OneNoteRunError> {
         let data = file.read_bytes()?;
         let entries = package::read_sections(&data, &file.name, None, self.limits)?;
 
@@ -206,13 +211,36 @@ impl OneNoteRun<'_> {
                     continue;
                 }
             };
-            self.import_section(&section, &entry.title, out_folder, &entry.groups)?;
+            self.import_section(&section, &entry.title, self.out_folder, &entry.groups)?;
         }
         Ok(())
     }
 
-    /// Imports one section: its groups become folders, its pages nest by
-    /// level, and every page failure is reported without stopping.
+    /// The folder of one section. Its groups become folders, as OneNote shows
+    /// them.
+    fn section_path(
+        section: &semantic::content::Section,
+        fallback_name: &str,
+        out_folder: &str,
+        groups: &[String],
+    ) -> String {
+        let section_name = if section.name.is_empty() {
+            fallback_name
+        } else {
+            &section.name
+        };
+        let mut path = out_folder.to_string();
+        for part in groups.iter().map(String::as_str).chain([section_name]) {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(&util::sanitize_file_name(part, ""));
+        }
+        path
+    }
+
+    /// Imports one section: its pages nest by level, and every page failure
+    /// is reported without stopping.
     fn import_section(
         &self,
         section: &semantic::content::Section,
@@ -220,27 +248,9 @@ impl OneNoteRun<'_> {
         out_folder: &str,
         groups: &[String],
     ) -> std::result::Result<(), OneNoteRunError> {
-        // A section inside section groups keeps them, as OneNote shows them.
-        let within = groups
-            .iter()
-            .map(|group| util::sanitize_file_name(group, ""))
-            .collect::<Vec<_>>()
-            .join("/");
-        let parent = if within.is_empty() {
-            out_folder.to_string()
-        } else if out_folder.is_empty() {
-            within
-        } else {
-            format!("{out_folder}/{within}")
-        };
-        let section_name = if section.name.is_empty() {
-            fallback_name
-        } else {
-            &section.name
-        };
         let section_folder = self.base.ensure_folder(
             self.vault,
-            &format!("{parent}/{}", util::sanitize_file_name(section_name, "")),
+            &Self::section_path(section, fallback_name, out_folder, groups),
         )?;
 
         let names = self.planned_names(&section.pages, &section_folder);
@@ -305,6 +315,49 @@ impl OneNoteRun<'_> {
             folders.push(own_folder);
         }
         names
+    }
+
+    fn add_names(
+        &self,
+        all: &mut HashMap<String, String>,
+        section: &semantic::content::Section,
+        fallback_name: &str,
+        groups: &[String],
+    ) {
+        let folder = Self::section_path(section, fallback_name, self.out_folder, groups);
+        for (title, name) in self.planned_names(&section.pages, &folder) {
+            all.entry(title).or_insert(name);
+        }
+    }
+
+    /// The note name of a page in any section of the run. Sections are read
+    /// one at a time, and the one a link points to may come later or sit in
+    /// another file, so the first link that needs this reads them all once
+    /// more. Files that cannot be read are reported by the import itself.
+    fn name_in_any_section(&self, title: &str) -> Option<String> {
+        let all = self.all_names.get_or_init(|| {
+            let mut all = HashMap::new();
+            for file in self.picked {
+                let Ok(data) = file.read_bytes() else {
+                    continue;
+                };
+                let Ok(entries) = package::read_sections(&data, &file.name, None, self.limits)
+                else {
+                    continue;
+                };
+                for entry in &entries {
+                    if self.ctx.should_stop() {
+                        return all;
+                    }
+                    let Ok(section) = entry.read(self.reader_options) else {
+                        continue;
+                    };
+                    self.add_names(&mut all, &section, &entry.title, &entry.groups);
+                }
+            }
+            all
+        });
+        all.get(title).cloned()
     }
 
     /// Converts and writes one page; failures are reported and keep the
@@ -432,8 +485,14 @@ impl OneNoteRun<'_> {
             };
         let resolve_internal_link = |page_title: &str| {
             let title = util::sanitize_file_name(page_title, "");
-            // A page of another section is not in `names`.
-            names.get(&title).cloned().unwrap_or(title)
+            if let Some(name) = names.get(&title) {
+                return name.clone();
+            }
+            // Another section's page. Only a long title can have been cut.
+            let elsewhere = util::name_depends_on_folder(&title)
+                .then(|| self.name_in_any_section(&title))
+                .flatten();
+            elsewhere.unwrap_or(title)
         };
         let mut on_skipped = |name: &str, reason: &str| {
             self.ctx.report_skipped(name, Some(reason.to_string()));

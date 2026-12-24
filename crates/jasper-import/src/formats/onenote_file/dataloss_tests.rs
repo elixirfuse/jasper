@@ -1,7 +1,7 @@
 //! Data-loss regressions for the OneNote `.one` importer's attachment
 //! writes.
 
-use super::semantic::content::{Element, Image, Page, Section};
+use super::semantic::content::{Element, Image, Page, Paragraph, Section, TextRun};
 use super::*;
 use crate::vault::MemoryVaultWriter;
 
@@ -56,6 +56,9 @@ fn same_named_attachments_never_overwrite_each_other_or_the_vault() {
         duplicates: opts.duplicates,
         reader_options: &reader_options,
         limits: &limits,
+        picked: &[],
+        out_folder: "",
+        all_names: OnceCell::new(),
     };
 
     run.import_page(&page_with_image("P", b"first"), "Sec", &HashMap::new())
@@ -104,6 +107,9 @@ fn a_renamed_page_updates_its_earlier_note() {
             duplicates,
             reader_options: &reader_options,
             limits: &limits,
+            picked: &[],
+            out_folder: "",
+            all_names: OnceCell::new(),
         };
         let mut page = page_with_image(title, b"img");
         page.id = "page-1".to_string();
@@ -146,6 +152,9 @@ fn a_skipped_parent_page_still_takes_new_subpages() {
             duplicates: opts.duplicates,
             reader_options: &reader_options,
             limits: &limits,
+            picked: &[],
+            out_folder: "",
+            all_names: OnceCell::new(),
         };
         let section = Section {
             name: "Sec".to_string(),
@@ -224,40 +233,52 @@ fn a_backup_folder_pick_reads_only_the_selected_version() {
     assert_eq!(reported.len(), 1, "{reported:?}");
 }
 
+fn long(word: &str) -> String {
+    format!("{word} ").repeat(30).trim().to_string()
+}
+
+fn page_with_links(title: &str, level: u32, links: &[&str]) -> Page {
+    let link = |to: &&str| {
+        Element::Paragraph(Paragraph {
+            runs: vec![TextRun {
+                text: "link".to_string(),
+                hyperlink_url: Some(format!("onenote:#{to}&section-id=1")),
+                ..Default::default()
+            }],
+            children: Vec::new(),
+            list: None,
+            style_id: None,
+            tags: None,
+        })
+    };
+    Page {
+        level,
+        direct_content: links.iter().map(link).collect(),
+        ..page_with_image(title, b"")
+    }
+}
+
+/// The notes the links of `note` name.
+fn link_targets(vault: &MemoryVaultWriter, note: &str) -> Vec<String> {
+    let body = String::from_utf8(vault.read_file(note).unwrap()).unwrap();
+    body.split("](")
+        .skip(1)
+        .map(|rest| rest.split(')').next().unwrap().replace("%20", " "))
+        .collect()
+}
+
 #[test]
 fn links_to_long_titles_name_their_notes_under_the_windows_limit() {
-    use super::semantic::content::{Paragraph, TextRun};
-    let long = |word: &str| format!("{word} ").repeat(30).trim().to_string();
-    let page = |title: &str, level: u32, links: &[&str]| Page {
-        level,
-        direct_content: links
-            .iter()
-            .map(|to| {
-                Element::Paragraph(Paragraph {
-                    runs: vec![TextRun {
-                        text: "link".to_string(),
-                        hyperlink_url: Some(format!("onenote:#{}&section-id=1", to)),
-                        ..Default::default()
-                    }],
-                    children: Vec::new(),
-                    list: None,
-                    style_id: None,
-                    tags: None,
-                })
-            })
-            .collect(),
-        ..page_with_image(title, b"")
-    };
     // One in the section folder, one in the folder of the page above it,
     // where less of the path is left.
     let (top, sub) = (long("abcd"), long("wxyz"));
     let section = Section {
         name: "Sec".to_string(),
         pages: vec![
-            page("Home", 0, &[&top, &sub]),
-            page(&top, 0, &[]),
-            page("Projects", 0, &[]),
-            page(&sub, 1, &[]),
+            page_with_links("Home", 0, &[&top, &sub]),
+            page_with_links(&top, 0, &[]),
+            page_with_links("Projects", 0, &[]),
+            page_with_links(&sub, 1, &[]),
         ],
         ..Default::default()
     };
@@ -274,21 +295,92 @@ fn links_to_long_titles_name_their_notes_under_the_windows_limit() {
         duplicates: opts.duplicates,
         reader_options: &reader_options,
         limits: &limits,
+        picked: &[],
+        out_folder: "",
+        all_names: OnceCell::new(),
     };
     let done = crate::util::with_windows_paths(|| run.import_section(&section, "Sec", "", &[]));
     assert!(done.is_ok());
 
-    let home = String::from_utf8(vault.read_file("Sec/Home.md").unwrap()).unwrap();
-    let targets: Vec<String> = home
-        .split("](")
-        .skip(1)
-        .map(|rest| rest.split(')').next().unwrap().replace("%20", " "))
-        .collect();
-    assert_eq!(targets.len(), 2, "{home}");
+    let targets = link_targets(&vault, "Sec/Home.md");
+    assert_eq!(targets.len(), 2);
     for (folder, target) in ["Sec", "Sec/Projects"].iter().zip(&targets) {
         assert!(
             vault.exists(&format!("{folder}/{target}.md")),
             "no note {folder}/{target}.md"
         );
     }
+}
+
+#[test]
+fn a_link_finds_a_long_title_in_another_section_under_the_windows_limit() {
+    let title = long("abcd");
+    let section = |name: &str, page: Page| Section {
+        name: name.to_string(),
+        pages: vec![page],
+        ..Default::default()
+    };
+    let home = section("Home", page_with_links("Home", 0, &[&title]));
+    // Read after the link to it, and deeper, so less of the path is left.
+    let other = section("Other", page_with_links(&title, 0, &[]));
+    let groups = ["Group".to_string()];
+
+    let ctx = ImportContext::new();
+    let opts = ImportOptions::default();
+    let base = ImporterBase::new(FormatId::OneNoteFile, &opts);
+    let vault = MemoryVaultWriter::new();
+    let reader_options = ReaderOptions::default();
+    let limits = CabinetLimits::default();
+    let run = OneNoteRun {
+        ctx: &ctx,
+        base: &base,
+        vault: &vault,
+        duplicates: opts.duplicates,
+        reader_options: &reader_options,
+        limits: &limits,
+        picked: &[],
+        out_folder: "Out",
+        all_names: OnceCell::new(),
+    };
+    crate::util::with_windows_paths(|| {
+        let mut names = HashMap::new();
+        run.add_names(&mut names, &other, "", &groups);
+        run.all_names.set(names).unwrap();
+        assert!(run.import_section(&home, "", "Out", &[]).is_ok());
+        assert!(run.import_section(&other, "", "Out", &groups).is_ok());
+    });
+    let targets = link_targets(&vault, "Out/Home/Home.md");
+    assert_eq!(targets.len(), 1);
+    let path = format!("Out/Group/Other/{}.md", targets[0]);
+    assert!(vault.exists(&path), "no note {path}");
+}
+
+#[test]
+fn page_names_come_from_every_picked_file() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/onenote-file/fixtures");
+    let files = ["testOneNote2016.one", "makecab-lzx-notebook.onepkg"]
+        .map(|name| SourceFile::on_disk(fixtures.join(name)).unwrap());
+    let unreadable = SourceFile::from_bytes("broken.one", b"not a section".to_vec());
+
+    let ctx = ImportContext::new();
+    let opts = ImportOptions::default();
+    let base = ImporterBase::new(FormatId::OneNoteFile, &opts);
+    let vault = MemoryVaultWriter::new();
+    let run = OneNoteRun {
+        ctx: &ctx,
+        base: &base,
+        vault: &vault,
+        duplicates: opts.duplicates,
+        reader_options: &ReaderOptions::default(),
+        limits: &CabinetLimits::default(),
+        picked: &[&unreadable, &files[0], &files[1]],
+        out_folder: "Out",
+        all_names: OnceCell::new(),
+    };
+    for title in ["So good", "Compressed page"] {
+        assert_eq!(run.name_in_any_section(title).as_deref(), Some(title));
+    }
+    assert_eq!(run.name_in_any_section("Not there"), None);
+    assert_eq!(vault.file_count(), 0, "looking up a name writes nothing");
 }

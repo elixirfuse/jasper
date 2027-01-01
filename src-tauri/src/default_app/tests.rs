@@ -80,6 +80,8 @@ fn finds_the_desktop_file_whatever_its_name() {
     assert_eq!(find(&dirs, &exe).as_deref(), Some("Jasper.desktop"));
 }
 
+// `/opt/...` is not an absolute path on Windows.
+#[cfg(unix)]
 #[test]
 fn desktop_file_exec_forms() {
     let tmp = tempfile::tempdir().unwrap();

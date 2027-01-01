@@ -1,7 +1,7 @@
 //! Finding Jasper's own installed `.desktop` file (Linux). Its name follows
 //! the bundle's product name, which has changed before, so it is recognized by
-//! what it runs and not by what it is called. Free of `cfg(linux)` so every
-//! platform tests it.
+//! what it runs and not by what it is called. Free of `cfg(linux)` so the
+//! tests also run on macOS.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

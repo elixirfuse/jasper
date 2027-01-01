@@ -1,6 +1,6 @@
 {
   "name": "jasper",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Jasper desktop app — headless acceptance tests + editor build",
   "scripts": {

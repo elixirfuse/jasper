@@ -70,10 +70,10 @@ Download Jasper for macOS (Apple Silicon and Intel), Windows or Linux from the [
 brew install --cask elixirfuse/tap/jasper
 ```
 
-**First launch on macOS.** Jasper is not notarized by Apple yet, so macOS blocks it the first time, whether it came from Homebrew or from a `.dmg` on the [releases page](https://github.com/elixirfuse/jasper/releases). Move `jasper.app` to Applications, then remove the download flag:
+**First launch on macOS.** Jasper is not notarized by Apple yet, so macOS blocks it the first time, whether it came from Homebrew or from a `.dmg` on the [releases page](https://github.com/elixirfuse/jasper/releases). Move `Jasper.app` to Applications, then remove the download flag:
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/jasper.app
+xattr -dr com.apple.quarantine /Applications/Jasper.app
 ```
 
 This skips Apple's check for this one app, so only do it for a copy you got from one of those two places. You may need to do it again after reinstalling or upgrading. Without Terminal: try to open Jasper once, then choose **Open Anyway** in System Settings > Privacy & Security.

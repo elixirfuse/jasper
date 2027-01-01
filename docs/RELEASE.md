@@ -156,10 +156,10 @@ Linux and Windows. Only macOS gets an extra archive. Names can vary slightly by 
 
 | Platform | Update package (each with a `.sig`) | `latest.json` key |
 |---|---|---|
-| macOS Apple Silicon | `jasper_aarch64.app.tar.gz` | `darwin-aarch64` |
-| macOS Intel | `jasper_x64.app.tar.gz` | `darwin-x86_64` |
-| Linux | `jasper_<ver>_amd64.AppImage` | `linux-x86_64` |
-| Windows | `jasper_<ver>_x64_en-US.msi` | `windows-x86_64` |
+| macOS Apple Silicon | `Jasper_aarch64.app.tar.gz` | `darwin-aarch64` |
+| macOS Intel | `Jasper_x64.app.tar.gz` | `darwin-x86_64` |
+| Linux | `Jasper_<ver>_amd64.AppImage` | `linux-x86_64` |
+| Windows | `Jasper_<ver>_x64_en-US.msi` | `windows-x86_64` |
 
 `latest.json` can also hold keys per installer type, such as `windows-x86_64-nsis`.
 

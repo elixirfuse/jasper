@@ -100,7 +100,7 @@ export function livePreviewExtension(opts = {}) {
             } else {
               // `[x](My%20Note.md)`, the form the app writes with wikilinks off.
               const target = decodeHref(href);
-              if (isSafeUrl(target)) cfg.onLinkClick?.(target);
+              if (isSafeUrl(target)) cfg.onLinkClick?.(target, { markdown: true });
             }
             return true;
           }

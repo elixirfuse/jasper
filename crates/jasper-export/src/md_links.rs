@@ -4,7 +4,8 @@ use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
 use std::ops::Range;
 
 /// An inline link or image, with the parts a rewrite may touch.
-pub(crate) struct MdLink {
+#[derive(Debug, Clone)]
+pub struct MdLink {
     pub range: Range<usize>,
     /// What stands between the brackets.
     pub text: Range<usize>,
@@ -25,7 +26,7 @@ struct Open {
 
 /// Every inline link and image in `body`, code excluded. Reference-style links
 /// and autolinks are left out: their destination is not at the link.
-pub(crate) fn inline_links(body: &str) -> Vec<MdLink> {
+pub fn inline_links(body: &str) -> Vec<MdLink> {
     let mut out = Vec::new();
     let mut open: Vec<Open> = Vec::new();
     let parser = Parser::new_ext(body, crate::html_render::markdown_options());

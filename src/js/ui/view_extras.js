@@ -82,7 +82,7 @@ async function startPresentation() {
     index = Math.max(0, Math.min(slides.length - 1, next));
     const mine = ++seq;
     counter.textContent = `${index + 1} / ${slides.length}`;
-    const html = await api.renderMarkdownFragment(slides[index]);
+    const html = await api.renderMarkdownFragment(slides[index], tab.path);
     if (mine !== seq) return;
     body.innerHTML = _sanitizeHtml(html);
     await _rewriteMediaSrcs(body);

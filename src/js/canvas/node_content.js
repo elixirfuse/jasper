@@ -225,7 +225,8 @@ function _canvasRenderTextNode(state, node, nodeEl, contentEl, placeholderEl) {
   }
 
   if (window.__TAURI__ && typeof api !== 'undefined' && typeof api.renderMarkdownFragment === 'function') {
-    api.renderMarkdownFragment(rawText)
+    const source = typeof _canvasPath === 'function' ? _canvasPath(state.leafId) : null;
+    api.renderMarkdownFragment(rawText, source)
       .then(html => _canvasRenderSanitizedMarkdown(mdDiv, html, '', () => contentEl._renderSeq === seq && mdDiv.isConnected))
       .catch(() => {
         if (contentEl._renderSeq === seq) {

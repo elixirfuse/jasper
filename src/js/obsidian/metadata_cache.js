@@ -18,6 +18,17 @@ function _isUriLike(target) {
   return /^[a-z][a-z0-9+.-]*:/i.test(target);
 }
 
+// `path` as written in the note `source`, from the vault root. Null when it
+// leaves the vault.
+function _joinRelative(source, path) {
+  const parts = String(source || '').split('/').slice(0, -1);
+  for (const seg of path.split('/')) {
+    if (seg === '..') { if (!parts.length) return null; parts.pop(); }
+    else if (seg && seg !== '.') parts.push(seg);
+  }
+  return parts.join('/');
+}
+
 class MetadataCache extends Events {
   constructor(app) {
     super();
@@ -378,10 +389,18 @@ class MetadataCache extends Events {
     if (caret !== -1) raw = raw.slice(0, caret).trim();
     if (!raw || _isUriLike(raw)) return null;
 
-    const clean = raw.replace(/^\/+/, '');
     const index = this._linkIndex();
-    const lower = clean.toLowerCase();
     const first = (key) => index.exact.get(key) ?? index.exact.get(key + '.md');
+    // Written from the note's folder: looked for there and nowhere else, as in
+    // link_path.rs.
+    if (/^\.\.?\//.test(raw)) {
+      const joined = _joinRelative(sourcePath, raw);
+      const at = joined === null ? undefined : first(joined.toLowerCase());
+      return at === undefined ? null : _heldFile(this.app.vault, at);
+    }
+
+    const clean = raw.replace(/^\/+/, '');
+    const lower = clean.toLowerCase();
     // 1. Exact path match, 2. relative to the source's folder
     let hit = first(lower);
     if (hit === undefined && sourcePath && sourcePath.includes('/')) {

@@ -1,5 +1,6 @@
 use crate::parse::extract as extract_meta;
 use crate::parse::extract_frontmatter;
+use crate::parse::md_links::local_links;
 use crate::parse::scanner::{scan, split_alias, Span};
 
 use super::rich_parser::extract_rich;
@@ -18,24 +19,46 @@ pub fn parse_one(content: &str) -> FileMetadata {
     let fm_len = content.len() - body.len();
     let fm_lines = content[..fm_len].bytes().filter(|&b| b == b'\n').count();
 
-    let mut links = Vec::new();
+    let mut links: Vec<(usize, LinkRef)> = Vec::new();
     scan(body, |span| {
         if let Span::Link(link) = span {
             let (target, alias) = split_alias(link.inner);
             let (target, display) = (target.trim(), alias.unwrap_or(target).trim());
             if !target.is_empty() {
-                links.push(LinkRef {
-                    link: target.to_owned(),
-                    display: display.to_owned(),
-                    line: link.line + fm_lines,
-                });
+                let line = link.line + fm_lines;
+                links.push((
+                    link.range.start,
+                    LinkRef {
+                        link: target.to_owned(),
+                        md_path: None,
+                        display: display.to_owned(),
+                        line,
+                    },
+                ));
             }
         }
     });
+    // Links come in text order, so each line is counted from the last one.
+    let (mut at, mut line) = (0, fm_lines + 1);
+    for l in local_links(body) {
+        let start = l.link.range.start;
+        line += body[at..start].bytes().filter(|&b| b == b'\n').count();
+        at = start;
+        links.push((
+            start,
+            LinkRef {
+                link: l.target(),
+                display: body[l.link.text.clone()].trim().to_owned(),
+                md_path: Some(l.path),
+                line,
+            },
+        ));
+    }
+    links.sort_by_key(|(start, _)| *start);
 
     let rich = extract_rich(content);
     FileMetadata {
-        links,
+        links: links.into_iter().map(|(_, l)| l).collect(),
         tags: doc.tags,
         frontmatter,
         headings: rich.headings,
@@ -67,6 +90,7 @@ fn push_canvas_path_link(links: &mut Vec<LinkRef>, node: &serde_json::Value, key
         if !p.is_empty() {
             links.push(LinkRef {
                 link: p.to_owned(),
+                md_path: None,
                 display: p.to_owned(),
                 line: 0,
             });

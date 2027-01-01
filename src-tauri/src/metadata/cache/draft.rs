@@ -52,7 +52,7 @@ impl MetadataCache {
         let file_paths: Vec<&str> = self.files.keys().map(|s| s.as_str()).collect();
         let index = LinkIndex::new(&file_paths);
         for link in &parsed.links {
-            if let Some(target) = index.resolve(&link.link) {
+            if let Some(target) = link.resolve(&index, source) {
                 let snippet = link
                     .line
                     .checked_sub(1)

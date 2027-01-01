@@ -64,8 +64,8 @@ function _splitPreviewTarget(raw) {
 
 // Backend resolver is the single source of truth: it honors an exact
 // vault-relative path (renderer hrefs) and stem/alias wikilink forms alike.
-async function _resolvePreviewPath(target) {
-  try { return await api.resolveWikilink(target); } catch (_) { return null; }
+async function _resolvePreviewPath(target, source) {
+  try { return await api.resolveWikilink(target, source); } catch (_) { return null; }
 }
 
 function _cancelPreviewTimers() {
@@ -118,7 +118,7 @@ async function openPagePreview(anchor, link, onOpen) {
   if (depth >= PAGE_PREVIEW_MAX_DEPTH) return;
   closePagePreviews(depth);
   const seq = ++_previewSeq;
-  const path = await _resolvePreviewPath(link.target);
+  const path = await _resolvePreviewPath(link.target, link.source);
   if (seq !== _previewSeq || !anchor.isConnected) return;
 
   const el = document.createElement('div');
@@ -180,7 +180,11 @@ function _editorLinkAt(e) {
   const handle = leafEl && typeof getEditorHandle === 'function' ? getEditorHandle(leafEl.dataset.leafId) : null;
   if (!handle || typeof handle.wikilinkAt !== 'function') return null;
   const raw = handle.wikilinkAt(e.clientX, e.clientY);
-  return raw ? _splitPreviewTarget(raw) : null;
+  const link = raw ? _splitPreviewTarget(raw) : null;
+  // A `../` link starts at the folder of the note in this pane.
+  const leaf = link && typeof findNodeById === 'function' ? findNodeById(state.workspace.root, leafEl.dataset.leafId) : null;
+  if (leaf) link.source = leaf.tabs.find(t => t.id === leaf.activeTabId)?.path;
+  return link;
 }
 
 let _lastEditorLinkKey = null;

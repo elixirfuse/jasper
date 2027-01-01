@@ -77,7 +77,7 @@ async function _renderOutgoing(body, ctx) {
   const rows = await Promise.all([...seen.values()].map(async l => {
     if ('resolved' in l) return { l, resolved: l.resolved || null };
     let resolved = null;
-    try { resolved = await api.resolveWikilink(l.link); } catch (_) { /* treat as unresolved */ }
+    try { resolved = await api.resolveWikilink(l.link, ctx.path); } catch (_) { /* treat as unresolved */ }
     return { l, resolved };
   }));
   if (!ctx.isCurrent()) return;

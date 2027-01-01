@@ -164,9 +164,13 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // Resolve a raw [[wikilink]] target to a vault-relative path.
-  resolveWikilink(target) {
-    return window.__TAURI__.core.invoke('resolve_wikilink', { target })
+  // Resolve a raw [[wikilink]] target to a vault-relative path. `source` is the
+  // note the link stands in: a `../` link starts at its folder. With `markdown`
+  // the target is the decoded path of a [text](path) link.
+  resolveWikilink(target, source, markdown) {
+    return window.__TAURI__.core.invoke('resolve_wikilink', {
+      target, source: source || null, markdown: !!markdown,
+    })
       .catch(err => { throw _normaliseError(err); });
   },
 
@@ -294,8 +298,9 @@ Object.assign(api, {
   },
 
   // Render a Markdown fragment (callout body / note embed) via Rust ammonia-sanitized pipeline.
-  renderMarkdownFragment(markdown) {
-    return window.__TAURI__.core.invoke('render_markdown_fragment', { markdown })
+  // `sourceRel` is the note its relative links start from.
+  renderMarkdownFragment(markdown, sourceRel) {
+    return window.__TAURI__.core.invoke('render_markdown_fragment', { markdown, sourceRel: sourceRel || null })
       .catch(err => { throw _normaliseError(err); });
   },
 

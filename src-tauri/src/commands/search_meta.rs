@@ -3,6 +3,8 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 use super::helpers::{with_cache, with_cache_read, with_root};
+use jasper_core::link_resolver::LinkIndex;
+
 use crate::{metadata, parse, search, SearchHit, VaultError};
 
 /// One resolved link edge in the vault graph.
@@ -88,10 +90,7 @@ pub async fn render_markdown(
             markdown = parse::slice_subpath(&markdown, &subpath);
         }
         let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
-        let html = parse::render(&markdown, |target| {
-            metadata::resolve_target(target, &vault_files)
-        });
-        Ok(html)
+        Ok(parse::render_note(&markdown, &rel, &vault_files))
     })
     .await
 }
@@ -102,9 +101,14 @@ pub async fn render_markdown(
 /// to point at. Returns `None` when nothing matches (frontend then no-ops).
 /// Strips `#heading` / `^block` / `|alias` suffixes and honors exact rel-path
 /// matches, both of which the old linear JS stem scan missed.
+///
+/// `source` is the note the link stands in, which a `../` link needs.
+/// `markdown` says that `target` is the decoded path of a `[text](path)` link.
 #[tauri::command]
 pub async fn resolve_wikilink(
     target: String,
+    source: Option<String>,
+    markdown: Option<bool>,
     state: Session,
 ) -> Result<Option<String>, VaultError> {
     crate::commands::helpers::blocking(move || {
@@ -112,7 +116,13 @@ pub async fn resolve_wikilink(
         // `.md`-only cache, so a `[[MyCanvas]]` click opens the canvas instead of
         // no-oping. Same file set `render_markdown` uses, so click and render agree.
         let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
-        Ok(metadata::resolve_target(&target, &vault_files))
+        let index = LinkIndex::new(&vault_files);
+        let source = source.unwrap_or_default();
+        Ok(if markdown == Some(true) {
+            index.resolve_path_from(&target, &source)
+        } else {
+            index.resolve_from(&target, &source)
+        })
     })
     .await
 }
@@ -325,6 +335,7 @@ pub async fn get_file_metadata(
                     link_count: 0,
                 });
             };
+            let index = LinkIndex::new(&vault_files);
             Ok(FileMetadataView {
                 link_count: md.links.len(),
                 links: md
@@ -334,7 +345,7 @@ pub async fn get_file_metadata(
                         link: l.link.clone(),
                         display: l.display.clone(),
                         line_no: l.line,
-                        resolved: resolve_from(&rel, &l.link, &vault_files),
+                        resolved: resolve_from(&rel, l, &index),
                     })
                     .collect(),
                 tags: md.tags.clone(),
@@ -358,11 +369,11 @@ pub async fn get_file_metadata(
 /// The file a link in the note `rel` opens. `[[#Heading]]` is a link to `rel`
 /// itself: the resolver knows no source note (and must not, or every such link
 /// became a backlink), so without this it was listed as unresolved.
-fn resolve_from(rel: &str, link: &str, vault_files: &[String]) -> Option<String> {
-    if link.len() > 1 && link.starts_with('#') {
+fn resolve_from(rel: &str, link: &metadata::LinkRef, index: &LinkIndex) -> Option<String> {
+    if link.link.len() > 1 && link.link.starts_with('#') {
         return Some(rel.to_owned());
     }
-    metadata::resolve_target(link, vault_files)
+    link.resolve(index, rel)
 }
 
 const LIVE_PREVIEW_MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -379,7 +390,7 @@ pub struct LivePreviewResponse {
 /// Pure helper for parsing a live preview document and resolving its wikilinks.
 pub(crate) fn parse_live_preview_with_files(
     content: &str,
-    _source_rel: Option<&str>,
+    source_rel: Option<&str>,
     vault_files: Option<&[String]>,
     resource_prefix: Option<String>,
 ) -> Result<LivePreviewResponse, VaultError> {
@@ -389,11 +400,12 @@ pub(crate) fn parse_live_preview_with_files(
     let doc = jasper_core::live_preview::parse_document(content);
     let mut resolved_links = HashMap::new();
     if let Some(files) = vault_files {
+        let index = LinkIndex::new(files);
         let mut seen = HashSet::new();
         for inline in &doc.inlines {
             if let jasper_core::live_preview::LpInline::Wikilink { target, .. } = inline {
                 if seen.insert(target.clone()) {
-                    let resolved = metadata::resolve_target(target, files);
+                    let resolved = index.resolve_from(target, source_rel.unwrap_or_default());
                     resolved_links.insert(target.clone(), resolved);
                 }
             }
@@ -409,14 +421,17 @@ pub(crate) fn parse_live_preview_with_files(
 /// Pure helper for rendering a small markdown fragment (callouts/embeds) safely.
 pub(crate) fn render_markdown_fragment_with_files(
     markdown: &str,
+    source_rel: Option<&str>,
     vault_files: &[String],
 ) -> Result<String, VaultError> {
     if markdown.len() > FRAGMENT_MAX_BYTES {
         return Err(VaultError::Io("fragment exceeds 1 MB limit".into()));
     }
-    Ok(parse::render(markdown, |target| {
-        metadata::resolve_target(target, vault_files)
-    }))
+    Ok(parse::render_note(
+        markdown,
+        source_rel.unwrap_or_default(),
+        vault_files,
+    ))
 }
 
 /// Parse an editor buffer into Live Preview spans (UTF-16) and resolve vault links.
@@ -445,6 +460,7 @@ pub async fn parse_live_preview(
 #[tauri::command]
 pub async fn render_markdown_fragment(
     markdown: String,
+    source_rel: Option<String>,
     state: Session,
 ) -> Result<String, VaultError> {
     crate::commands::helpers::blocking(move || {
@@ -452,7 +468,7 @@ pub async fn render_markdown_fragment(
             .vault_root()
             .map(|root| state.file_index.get(&root))
             .unwrap_or_default();
-        render_markdown_fragment_with_files(&markdown, &vault_files)
+        render_markdown_fragment_with_files(&markdown, source_rel.as_deref(), &vault_files)
     })
     .await
 }
@@ -485,14 +501,57 @@ mod live_preview_cmd_tests {
 
     #[test]
     fn a_same_note_heading_link_resolves_to_its_own_note() {
-        let files = vec!["Notes/Target.md".to_string()];
-        let own = Some("a/Note.md".to_string());
-        assert_eq!(resolve_from("a/Note.md", "#Local", &files), own);
-        assert_eq!(resolve_from("a/Note.md", "#", &files), None);
-        assert_eq!(resolve_from("a/Note.md", "Missing#Local", &files), None);
+        let files = ["Notes/Target.md"];
+        let index = LinkIndex::new(&files);
+        let hit = |link: &str| {
+            let meta = metadata::LinkRef {
+                link: link.to_owned(),
+                md_path: None,
+                display: String::new(),
+                line: 1,
+            };
+            resolve_from("a/Note.md", &meta, &index)
+        };
+        assert_eq!(hit("#Local").as_deref(), Some("a/Note.md"));
+        assert_eq!(hit("#"), None);
+        assert_eq!(hit("Missing#Local"), None);
+        assert_eq!(hit("Target#X").as_deref(), Some("Notes/Target.md"));
+    }
+
+    #[test]
+    fn rendered_links_name_their_file_by_vault_path() {
+        let files = ["README.md", "A/README.md", "B/My Note.md", "B/a b.png"].map(String::from);
+        let html =
+            |md: &str| render_markdown_fragment_with_files(md, Some("A/Index.md"), &files).unwrap();
+        for (md, want) in [
+            ("[x](README.md)", "href=\"A/README.md\""),
+            ("[x](../README.md#Part%20A)", "href=\"README.md#Part%20A\""),
+            ("[x](../B/My%20Note.md)", "href=\"B/My%20Note.md\""),
+            ("![x](../B/a%20b.png)", "src=\"B/a%20b.png\""),
+            ("[[../B/My Note#P|x]]", "href=\"B/My Note.md#P\""),
+            ("[x](../Missing.md)", "href=\"../Missing.md\""),
+            (
+                "[x](https://a.b/README.md)",
+                "href=\"https://a.b/README.md\"",
+            ),
+        ] {
+            assert!(html(md).contains(want), "{md}: {}", html(md));
+        }
+    }
+
+    #[test]
+    fn live_preview_resolves_from_the_note() {
+        let files = ["B/Target.md".to_string()];
+        let resp = parse_live_preview_with_files(
+            "[[../B/Target]]",
+            Some("A/Index.md"),
+            Some(&files),
+            None,
+        )
+        .unwrap();
         assert_eq!(
-            resolve_from("a/Note.md", "Target#X", &files).as_deref(),
-            Some("Notes/Target.md")
+            resp.resolved_links["../B/Target"].as_deref(),
+            Some("B/Target.md")
         );
     }
 
@@ -501,6 +560,7 @@ mod live_preview_cmd_tests {
         let files = vec!["Notes/Target.md".to_string()];
         let html = render_markdown_fragment_with_files(
             "Hello [[Target]] <script>alert(1)</script> ==🔴 hi==",
+            None,
             &files,
         )
         .unwrap();

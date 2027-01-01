@@ -97,6 +97,14 @@ function _canvasOwnerTabId(leafId, leaf) {
   return (cs && cs.tabId) || (leaf ? leaf.activeTabId : null);
 }
 
+// Vault path of the canvas a pane shows: its text cards' relative links start
+// there.
+function _canvasPath(leafId) {
+  const leaf = findNodeById(state.workspace.root, leafId);
+  const ownerId = _canvasOwnerTabId(leafId, leaf);
+  return leaf?.tabs?.find(t => t.id === ownerId)?.path || null;
+}
+
 function scheduleCanvasSave(leafId) {
   const leaf = findNodeById(state.workspace.root, leafId);
   const ownerId = _canvasOwnerTabId(leafId, leaf);

@@ -17,6 +17,8 @@ mod tag_rename;
 mod tag_rename_fm;
 
 #[cfg(test)]
+mod link_forms_tests;
+#[cfg(test)]
 mod tests;
 
 // Re-export public types and functions

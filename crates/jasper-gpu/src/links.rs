@@ -4,6 +4,8 @@
 //! Wikilinks go through `jasper_core::link_resolver::resolve_target`, the same
 //! resolver the Tauri backend uses, so both frontends open the same file.
 
+pub use jasper_core::link_path::percent_decode;
+use jasper_core::link_path::{join_relative, parent_dir};
 use jasper_core::link_resolver::{resolve_target, strip_link_suffix};
 use jasper_core::scanner::split_alias;
 use jasper_core::unicode_fold::to_nfc;
@@ -63,8 +65,7 @@ pub fn resolve_relative_link<S: AsRef<str>>(
         };
     }
 
-    let folder = current_rel.rsplit_once('/').map_or("", |(dir, _)| dir);
-    if let Some(joined) = join_normalized(folder, path_part) {
+    if let Some(joined) = join_relative(parent_dir(current_rel), path_part) {
         for candidate in [joined.clone(), format!("{joined}.md")] {
             if let Some(hit) = find_exact(&candidate, files) {
                 return classify(hit, fragment);
@@ -93,27 +94,6 @@ pub fn find_heading_block(ir: &DocumentIr, heading: &str) -> Option<usize> {
     })
 }
 
-/// Decodes `%XX` escapes. Invalid escapes are kept literally, and a result that
-/// is not valid UTF-8 falls back to the input unchanged.
-pub fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = |b: u8| (b as char).to_digit(16);
-            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                out.push((hi * 16 + lo) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
-}
-
 fn classify(rel: String, heading: Option<String>) -> LinkTarget {
     if rel.to_ascii_lowercase().ends_with(".md") {
         LinkTarget::Note { rel, heading }
@@ -126,21 +106,6 @@ fn heading_fragment(raw: &str) -> Option<String> {
     let (_, frag) = split_alias(raw).0.split_once('#')?;
     let frag = frag.trim();
     (!frag.is_empty()).then(|| frag.to_string())
-}
-
-/// Joins `rel` onto `folder`, resolving `.`/`..`. `None` if it escapes the root.
-fn join_normalized(folder: &str, rel: &str) -> Option<String> {
-    let mut parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
-    for seg in rel.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            other => parts.push(other),
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 fn find_exact<S: AsRef<str>>(candidate: &str, files: &[S]) -> Option<String> {

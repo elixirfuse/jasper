@@ -111,7 +111,10 @@ impl MetadataCache {
             // resolution pass; the borrow is dropped before pass 2 mutates.
             let file_paths: Vec<&str> = self.files.keys().map(|s| s.as_str()).collect();
             let index = LinkIndex::new(&file_paths);
-            links.iter().map(|link| index.resolve(&link.link)).collect()
+            links
+                .iter()
+                .map(|link| link.resolve(&index, source))
+                .collect()
         };
         // Pass 2: mutate the derived maps (no borrow of self.files live).
         for (link, target_opt) in links.iter().zip(resolved_targets) {
@@ -321,7 +324,7 @@ impl MetadataCache {
                 continue;
             };
             for link in &md.links {
-                match index.resolve(&link.link) {
+                match link.resolve(&index, source) {
                     Some(target) => {
                         // `md`/`hash` borrow self.meta/self.files immutably; the
                         // reverse index is a disjoint field, so push into it

@@ -4,6 +4,8 @@ use crate::html_render::is_image_path;
 use crate::md_links::inline_links;
 use crate::options::{FrontmatterMode, WikilinkMode};
 use crate::reader::VaultFileEntry;
+use jasper_core::link_path::{join_relative, local_target, parent_dir};
+pub use jasper_core::link_path::{percent_decode, percent_encode_href, relative_posix_path};
 use jasper_core::link_resolver::LinkIndex;
 use jasper_core::scanner::{scan, split_alias, Span};
 use jasper_core::unicode_fold::to_nfc;
@@ -278,30 +280,6 @@ impl<'a> VaultIndex<'a> {
     }
 }
 
-fn parent_dir(path: &str) -> &str {
-    path.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
-}
-
-/// Join `path` onto `dir`, resolving `.` and `..`. A leading `/` starts at the
-/// vault root. `None` when it leaves the vault.
-fn join_relative(dir: &str, path: &str) -> Option<String> {
-    let mut parts: Vec<&str> = if path.starts_with('/') {
-        Vec::new()
-    } else {
-        dir.split('/').filter(|s| !s.is_empty()).collect()
-    };
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            other => parts.push(other),
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("/"))
-}
-
 /// Result of converting a vault note for export.
 pub struct RewrittenMarkdown {
     pub markdown: String,
@@ -309,65 +287,6 @@ pub struct RewrittenMarkdown {
     /// filename/path used in the output.
     pub attachments: Vec<String>,
     pub outgoing_links: Vec<String>,
-}
-
-/// Compute a POSIX relative path from directory `from_dir` to `to_path`.
-pub fn relative_posix_path(from_dir: &str, to_path: &str) -> String {
-    let from_parts: Vec<&str> = from_dir.split('/').filter(|s| !s.is_empty()).collect();
-    let to_parts: Vec<&str> = to_path.split('/').filter(|s| !s.is_empty()).collect();
-    let mut common = 0usize;
-    while common < from_parts.len()
-        && common < to_parts.len()
-        && from_parts[common] == to_parts[common]
-    {
-        common += 1;
-    }
-    let mut out = vec![".."; from_parts.len().saturating_sub(common)];
-    for &part in &to_parts[common..] {
-        out.push(part);
-    }
-    if out.is_empty() {
-        to_path.to_string()
-    } else {
-        out.join("/")
-    }
-}
-
-pub fn percent_encode_href(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for b in path.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                out.push(b as char);
-            }
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
-}
-
-/// Decode `%XX`. Invalid escapes stay as they are, and so does the whole input
-/// when the result is not UTF-8.
-pub fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = |at: usize| {
-            bytes
-                .get(at)
-                .and_then(|b| (*b as char).to_digit(16))
-                .map(|d| d as u8)
-        };
-        if let (b'%', Some(hi), Some(lo)) = (bytes[i], hex(i + 1), hex(i + 2)) {
-            out.push(hi * 16 + lo);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
 /// The `#fragment` of a heading: written into links here, and as the heading's
@@ -378,23 +297,6 @@ pub fn heading_slug(heading: &str) -> String {
 
 fn is_note_path(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".md")
-}
-
-/// Split the target of a Markdown link into its decoded path and raw fragment.
-/// `None` for anything but a path in the vault: URLs, `//host`, `#heading`.
-fn local_target(url: &str) -> Option<(String, Option<&str>)> {
-    let (path, fragment) = match url.split_once('#') {
-        Some((p, f)) => (p, Some(f)),
-        None => (url, None),
-    };
-    let scheme_end = path.find([':', '/', '?']);
-    if path.trim().is_empty()
-        || path.starts_with("//")
-        || scheme_end.is_some_and(|i| path.as_bytes()[i] == b':')
-    {
-        return None;
-    }
-    Some((percent_decode(path), fragment))
 }
 
 /// Convert `raw` note text according to `wikilink_mode` and `frontmatter_mode`.

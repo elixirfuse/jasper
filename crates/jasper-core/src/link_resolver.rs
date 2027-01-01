@@ -115,20 +115,30 @@ impl<'a> LinkIndex<'a> {
     }
 
     pub fn resolve(&self, raw_target: &str) -> Option<String> {
-        let target_lower = norm(strip_link_suffix(raw_target));
-        if let Some(&i) = self.exact.get(&target_lower) {
-            return Some(self.paths[i].to_owned());
+        self.resolve_normed(&norm(strip_link_suffix(raw_target)))
+    }
+
+    /// The file at exactly this normalized path.
+    pub(crate) fn exact(&self, normed: &str) -> Option<&str> {
+        self.exact.get(normed).map(|&i| self.paths[i])
+    }
+
+    /// [`resolve`](Self::resolve) for a name that is normalized and carries no
+    /// suffix, so a `#` in it belongs to the file name.
+    pub(crate) fn resolve_normed(&self, target_lower: &str) -> Option<String> {
+        if let Some(hit) = self.exact(target_lower) {
+            return Some(hit.to_owned());
         }
         if target_lower.contains('/') {
-            if let Some(&i) = self.exact.get(&format!("{target_lower}.md")) {
-                return Some(self.paths[i].to_owned());
+            if let Some(hit) = self.exact(&format!("{target_lower}.md")) {
+                return Some(hit.to_owned());
             }
         }
         let bucket = |ids: Option<&Vec<usize>>| -> Vec<&str> {
             ids.map_or_else(Vec::new, |ids| ids.iter().map(|&i| self.paths[i]).collect())
         };
-        let hit = pick_closest_to_root(&bucket(self.by_basename.get(&target_lower)), |_| true)
-            .or_else(|| pick_note_first(&bucket(self.by_stem.get(&target_lower)), |_| true));
+        let hit = pick_closest_to_root(&bucket(self.by_basename.get(target_lower)), |_| true)
+            .or_else(|| pick_note_first(&bucket(self.by_stem.get(target_lower)), |_| true));
         if hit.is_some() || !target_lower.contains('/') {
             return hit;
         }

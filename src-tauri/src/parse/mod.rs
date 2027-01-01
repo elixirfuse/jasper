@@ -6,6 +6,7 @@
 
 mod extract;
 mod inline;
+pub(crate) mod md_links;
 mod render;
 /// Wikilink and tag scanner.
 pub mod scanner;
@@ -18,7 +19,7 @@ pub(crate) use extract::{
     extract_frontmatter, frontmatter_key_kinds, frontmatter_key_order, frontmatter_tags,
     skip_frontmatter,
 };
-pub use render::{render, render_for_publish, PublishHeading, RenderedPublishPage};
+pub use render::{render, render_for_publish, render_note, PublishHeading, RenderedPublishPage};
 pub use subpath::slice_subpath;
 
 /// Links and tags extracted from a markdown document.

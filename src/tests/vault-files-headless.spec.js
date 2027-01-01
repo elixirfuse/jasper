@@ -372,6 +372,17 @@ test('deleting a folder drops the cached metadata of every note in it', async ({
   });
 });
 
+// As link_path.rs: a target written from the note's folder is looked for there.
+test('getFirstLinkpathDest follows ./ and ../ from the source note', async ({ page }) => {
+  await freshApp(page, ['Note.md', 'A/', 'A/Index.md', 'A/Note.md', 'B/', 'B/Spec.md']);
+  const r = await page.evaluate(() => {
+    const mc = window.__pluginApp.metadataCache;
+    const to = (link) => mc.getFirstLinkpathDest(link, 'A/Index.md')?.path ?? null;
+    return ['./Note', '../Note', '../B/Spec#H|x', '../b/spec.md', './Spec', '../../Note'].map(to);
+  });
+  expect(r).toEqual(['A/Note.md', 'Note.md', 'B/Spec.md', 'B/Spec.md', null, null]);
+});
+
 // Cases and answers from link_resolver.rs, which the app's own links follow.
 test('getFirstLinkpathDest finds partial paths, and forgets them on a rename', async ({ page }) => {
   await freshApp(page, ['Home.md', 'Projects/', 'Projects/Deep/', 'Projects/Deep/Spec.md', 'Archive/Old/Deep/Spec.md',

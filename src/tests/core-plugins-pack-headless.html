@@ -506,7 +506,7 @@ window.JasperTurndown = h => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').tri
     check('un note in a folder reloads the tree instead of appending', treeReloads === reloadsBefore + 1
       && VAULT[VAULT.length - 1].name === 'Tpl.md', JSON.stringify(VAULT));
     const cn = _apiCalls.find(c => c.fn === 'createNote');
-    check('un createNote uses folder + expanded template', !!created && !!cn && cn.rel.startsWith('ZK/') && cn.content.includes('Created 2026'), JSON.stringify(cn));
+    check('un createNote uses folder + expanded template', !!created && !!cn && cn.rel.startsWith('ZK/') && cn.content.includes(`Created ${new Date().getFullYear()}`), JSON.stringify(cn));
 
     // insertUniqueInternalLink
     const iv = makeFakeEditorView('Hello world', 6, 11); // 'world' selected

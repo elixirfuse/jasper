@@ -110,6 +110,31 @@ On the 10k vault the snapshot read slipped in between index chunks, so boot fini
 
 The two columns are different build profiles, so compare their shape, not the ratio: before quadruples per doubling (quadratic), after doubles (linear). `sample` of the before build showed `recompute_links`, then `resolve_target`, then `norm` / `to_nfc`, which normalized every vault path once per link.
 
+## Vault engine: index, search, rename
+
+Rerun it with (notes, then runs per operation; the vault is generated from a fixed seed in a temporary folder):
+
+```bash
+cargo run --release -p jasper --example vault_bench -- 4000 7
+```
+
+Measured on 2027-01-01, same machine as above, macOS 27.3.1. "Before" is the same benchmark on `17b6fa2`, "after" is `cdfa896`. The two ran in turns, twice each with 5 runs; the cells hold the medians in ms, which differed by less than 4% between the two rounds except for the one-note reindex.
+
+| Operation | 1k before | 1k after | 4k before | 4k after | 10k before | 10k after |
+|---|---|---|---|---|---|---|
+| Full index | 37 | 15 | 157 | 59 | 410 | 151 |
+| Search, common word | 27 | 8.8 | 114 | 32 | 301 | 79 |
+| Search, rare word | 22 | 8.2 | 92 | 31 | 246 | 77 |
+| Search, two words | 27 | 8.7 | 111 | 32 | 296 | 78 |
+| Search, no match | 22 | 8.3 | 92 | 31 | 248 | 77 |
+| Rename of a linked note | 37 | 42 | 146 | 167 | 384 | 427 |
+| Reindex of one note | under 1 | under 1 | 1.9 | 1.9 | 4.6 to 6.2 | 4.7 |
+
+- Index and search read the files on up to 8 threads now. Search also folds each word and each note once, not per line.
+- The rename is 11 to 15% slower because it does more: it finds Markdown and relative links too, and compares each file with what it read before it writes.
+- "Full index" includes Markdown links after the change, about twice as many links in this vault.
+- The files were in the disk cache. A first search after a restart also waits for the disk.
+
 ## Memory
 
 ### Plugin metadata snapshot size

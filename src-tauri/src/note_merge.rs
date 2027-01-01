@@ -7,7 +7,8 @@
 //!   are unioned (target order first, new source items appended).
 //! - After the merged target is written, each source is deleted through
 //!   `fsio::delete_at` (honoring the vault's delete mode) and links pointing at
-//!   it are retargeted to the target via `metadata::rewrite_links`.
+//!   it are retargeted to the target via `metadata::retarget_links`; links inside
+//!   a source are first rewritten to work from the target's folder.
 //!
 //! Non-transactional by nature (CLAUDE.md "structured partial-success"): the
 //! target write is the only hard failure; per-source delete/rewrite failures
@@ -17,6 +18,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use serde::Serialize;
+
+use jasper_core::link_resolver::LinkIndex;
+use jasper_core::vault_io::collect_all_files;
 
 use crate::{fsio, metadata, VaultError};
 
@@ -468,6 +472,9 @@ pub fn merge_single_note_at(
         )));
     }
     let source_text = fsio::read_file_at(root, source)?;
+    let files = collect_all_files(root);
+    let index = LinkIndex::new(&files);
+    let source_text = metadata::rebase_links(&source_text, &index, source, target);
     let incoming = apply_composer_template_file(
         root,
         template_rel,
@@ -491,7 +498,7 @@ pub fn merge_single_note_at(
     match fsio::delete_at(root, source, delete_mode) {
         Ok(()) => {
             src_res.deleted = true;
-            match metadata::rewrite_links(root, source, target) {
+            match metadata::retarget_links(root, source, target) {
                 Ok(rep) => {
                     src_res.error = rep.failure_message();
                     src_res.links_rewritten = rep.links_touched;
@@ -561,6 +568,11 @@ pub fn merge_notes_at(
     if texts.is_empty() {
         return Err(VaultError::InvalidPath("no readable notes to merge".into()));
     }
+    let files = collect_all_files(root);
+    let index = LinkIndex::new(&files);
+    for (source, text) in &mut texts {
+        *text = metadata::rebase_links(text, &index, source, target);
+    }
     let base = target_text(root, target, create_target)?;
     let merged = merge_text(&base, &texts);
     write_target(root, target, &merged, create_target)?;
@@ -572,7 +584,7 @@ pub fn merge_notes_at(
             continue;
         }
         r.deleted = true;
-        match metadata::rewrite_links(root, &r.source, target) {
+        match metadata::retarget_links(root, &r.source, target) {
             Ok(rep) => {
                 r.error = rep.failure_message();
                 r.links_rewritten = rep.links_touched;
@@ -590,6 +602,49 @@ pub fn merge_notes_at(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn merged_text_keeps_its_links_in_the_new_folder() {
+        for several in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            for (rel, text) in [
+                ("a/Src.md", "[d](Detail.md) [[../b/Other]] ![p](../b/p.png)"),
+                ("a/Detail.md", ""),
+                ("b/Detail.md", ""),
+                ("b/Other.md", "[s](../a/Src.md#H)"),
+                ("b/p.png", ""),
+                ("b/Target.md", "[d](Detail.md)\n"),
+            ] {
+                fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+                fs::write(root.join(rel), text).unwrap();
+            }
+            if several {
+                let sources = ["a/Src.md".to_string()];
+                merge_notes_at(&root, &sources, "b/Target.md", false, "permanent").unwrap();
+            } else {
+                merge_single_note_at(
+                    &root,
+                    "a/Src.md",
+                    "b/Target.md",
+                    false,
+                    "permanent",
+                    false,
+                    None,
+                    "",
+                    "",
+                    None,
+                )
+                .unwrap();
+            }
+            let text = fs::read_to_string(root.join("b/Target.md")).unwrap();
+            assert!(text.starts_with("[d](Detail.md)\n"), "{text}");
+            let moved = "[d](../a/Detail.md) [[../b/Other]] ![p](../b/p.png)";
+            assert!(text.contains(moved), "{text}");
+            let other = fs::read_to_string(root.join("b/Other.md")).unwrap();
+            assert_eq!(other, "[s](Target.md#H)");
+        }
+    }
 
     #[test]
     fn merge_single_text_unions_frontmatter_and_supports_prepend() {

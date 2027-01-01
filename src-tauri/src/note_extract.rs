@@ -8,7 +8,10 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::metadata::rewrite_links_matcher;
+use jasper_core::link_resolver::LinkIndex;
+use jasper_core::vault_io::collect_all_files;
+
+use crate::metadata::{rebased, rewrite_links_matcher, rewrite_targets, LinkTarget};
 use crate::note_merge::{
     apply_composer_template_file, merge_body_text, merge_single_text, target_text, write_target,
 };
@@ -154,90 +157,8 @@ fn parse_block_id(line: &str) -> Option<&str> {
     }
 }
 
-/// Split a wikilink target (before `|alias`) into `(bare_note, subpath)` where
-/// `subpath` begins with `#` or `^`.
-fn split_target_subpath(target: &str) -> (&str, &str) {
-    let t = target.trim();
-    if let Some(pos) = t.find('#') {
-        (t[..pos].trim(), t[pos..].trim())
-    } else if let Some(pos) = t.find('^') {
-        (t[..pos].trim(), t[pos..].trim())
-    } else {
-        (t, "")
-    }
-}
-
 fn subpath_key(subpath: &str) -> String {
     subpath.trim().to_lowercase()
-}
-
-fn target_matches_note(bare: &str, stem_l: &str, path_l: &str) -> bool {
-    let bl = bare.to_lowercase();
-    bl == stem_l || bl == path_l
-}
-
-/// Rewrite links inside the extracted slice (`destination`):
-/// - `[[#sub]]` or `[[source#sub]]` for moved subpaths -> `[[#sub]]`
-/// - `[[#sub]]` for stayed subpaths -> `[[source_link#sub]]`
-fn rewrite_links_for_destination(
-    slice: &str,
-    source_link: &str,
-    source_stem_l: &str,
-    source_path_l: &str,
-    moved: &HashSet<String>,
-    stayed: &HashSet<String>,
-) -> String {
-    rewrite_subpath_links(slice, |bare, sub| {
-        if sub.is_empty() {
-            return None;
-        }
-        let sk = subpath_key(sub);
-        let is_self = bare.is_empty() || target_matches_note(bare, source_stem_l, source_path_l);
-        if !is_self {
-            return None;
-        }
-        if moved.contains(&sk) {
-            (!bare.is_empty()).then(String::new)
-        } else if bare.is_empty() && stayed.contains(&sk) {
-            Some(source_link.to_owned())
-        } else {
-            None
-        }
-    })
-    .0
-}
-
-/// Rewrite `[[...]]` / `![[...]]` inspecting both bare target and `#subpath`.
-fn rewrite_subpath_links(
-    text: &str,
-    mut decide: impl FnMut(&str, &str) -> Option<String>,
-) -> (String, usize) {
-    use crate::parse::scanner::{scan, split_alias, Span};
-    let mut out = String::with_capacity(text.len());
-    let mut count = 0usize;
-
-    scan(text, |span| match span {
-        Span::Text(t) => out.push_str(t),
-        Span::Tag { .. } => {}
-        Span::Link(link) => {
-            // `alias` keeps its separator (`|` or, in a table, `\|`).
-            let target = split_alias(link.inner).0;
-            let alias = &link.inner[target.len()..];
-            let (bare, sub) = split_target_subpath(target);
-            if let Some(new_bare) = decide(bare, sub) {
-                let opener = if link.is_embed { "![[" } else { "[[" };
-                out.push_str(opener);
-                out.push_str(&new_bare);
-                out.push_str(sub);
-                out.push_str(alias);
-                out.push_str("]]");
-                count += 1;
-            } else {
-                out.push_str(&text[link.range]);
-            }
-        }
-    });
-    (out, count)
 }
 
 /// Extract a selection from `req.source` into `req.target` inside `root`.
@@ -277,9 +198,7 @@ pub fn extract_section_at(root: &Path, req: &ExtractRequest) -> Result<ExtractRe
     stayed.extend(collect_subpaths(after));
 
     let source_stem = file_stem_str(&req.source);
-    let source_stem_l = source_stem.to_lowercase();
     let source_path_no_ext = strip_md_ext(&req.source);
-    let source_path_l = source_path_no_ext.to_lowercase();
     let target_stem = file_stem_str(&req.target);
     let target_no_ext = strip_md_ext(&req.target);
     let same_dir = parent_dir(&req.source) == parent_dir(&req.target);
@@ -290,14 +209,33 @@ pub fn extract_section_at(root: &Path, req: &ExtractRequest) -> Result<ExtractRe
     };
     let target_link = if same_dir { target_stem } else { target_no_ext };
 
-    let dest_slice = rewrite_links_for_destination(
-        raw_slice,
-        source_link,
-        &source_stem_l,
-        &source_path_l,
-        &moved,
-        &stayed,
-    );
+    // The vault as it will be, so the link to a new target is checked too.
+    let mut files = collect_all_files(root);
+    if req.create_target {
+        files.push(req.target.clone());
+    }
+    let index = LinkIndex::new(&files);
+    let source_l = req.source.to_lowercase();
+    // Does this link of the note `rel` lead to a part that moves?
+    let to_moved = |link: &LinkTarget, rel: &str| {
+        moved.contains(&subpath_key(link.sub))
+            && link
+                .resolve(&index, rel)
+                .is_some_and(|hit| hit.to_lowercase() == source_l)
+    };
+
+    let dest_slice = rewrite_targets(raw_slice, |link| {
+        if link.path.is_empty() {
+            let sub = subpath_key(link.sub);
+            return (!moved.contains(&sub) && stayed.contains(&sub))
+                .then(|| source_link.to_owned());
+        }
+        if to_moved(link, &req.source) {
+            return Some(String::new());
+        }
+        rebased(link, &index, &req.source, &req.target)
+    })
+    .0;
     let incoming = apply_composer_template_file(
         root,
         req.template.as_deref(),
@@ -330,16 +268,17 @@ pub fn extract_section_at(root: &Path, req: &ExtractRequest) -> Result<ExtractRe
         _ => format!("[{target_stem}]({}.md)", target_no_ext.replace(' ', "%20")),
     };
 
+    let to_target = |link: &LinkTarget, rel: &str| {
+        to_moved(link, rel).then(|| link.lead_to(&index, (&req.source, rel), (&req.target, rel)))
+    };
     let rewrite_remaining = |seg: &str| {
-        rewrite_subpath_links(seg, |bare, sub| {
-            if sub.is_empty() || !moved.contains(&subpath_key(sub)) {
-                return None;
+        rewrite_targets(seg, |link| {
+            if link.path.is_empty() {
+                return moved
+                    .contains(&subpath_key(link.sub))
+                    .then(|| target_link.to_owned());
             }
-            if bare.is_empty() || target_matches_note(bare, &source_stem_l, &source_path_l) {
-                Some(target_link.to_owned())
-            } else {
-                None
-            }
+            to_target(link, &req.source)
         })
         .0
     };
@@ -355,18 +294,7 @@ pub fn extract_section_at(root: &Path, req: &ExtractRequest) -> Result<ExtractRe
     let mut links_rewritten = 0usize;
     let mut touched = Vec::new();
     if !moved.is_empty() {
-        let rep = rewrite_links_matcher(root, &[&req.source, &req.target], |bare, sub| {
-            if sub.is_empty() || !moved.contains(&subpath_key(sub)) {
-                return None;
-            }
-            if bare.to_lowercase() == source_stem_l {
-                Some(target_stem.to_owned())
-            } else if bare.to_lowercase() == source_path_l {
-                Some(target_no_ext.to_owned())
-            } else {
-                None
-            }
-        });
+        let rep = rewrite_links_matcher(root, &[&req.source, &req.target], to_target);
         links_rewritten = rep.links_touched;
         touched = rep.touched_files;
     }
@@ -418,6 +346,41 @@ mod tests {
             time_format: "HH:mm".into(),
             local_ymd_hms: None,
         }
+    }
+
+    #[test]
+    fn extracting_into_another_folder_keeps_every_link() {
+        let (_d, root) = tmp_vault();
+        let cut = "## Part\n[d](Detail.md) [[./Detail]] [[#Part]] [[#Stay]] [p](Src.md#Part)\n";
+        let source = format!("## Stay\n[p](Src.md#Part) [[#Part]]\n{cut}");
+        for (rel, text) in [
+            ("a/Src.md", source.as_str()),
+            ("a/Detail.md", ""),
+            ("b/Detail.md", ""),
+            ("b/Target.md", "T\n"),
+            (
+                "c/Far.md",
+                "[x](../a/Src.md#Part) [[../a/Src#Part|y]] [[Src#Part]] [z](../a/Src.md#Stay)",
+            ),
+        ] {
+            fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            fs::write(root.join(rel), text).unwrap();
+        }
+        let range = (source.len() - cut.len(), source.len());
+        extract_section_at(&root, &request("a/Src.md", "b/Target.md", range)).unwrap();
+        let read = |rel: &str| fs::read_to_string(root.join(rel)).unwrap();
+        let target = read("b/Target.md");
+        let want = "[d](../a/Detail.md) [[../a/Detail]] [[#Part]] [[a/Src#Stay]] [p](#Part)";
+        assert!(target.contains(want), "{target}");
+        let source = read("a/Src.md");
+        assert!(
+            source.contains("[p](../b/Target.md#Part) [[b/Target#Part]]"),
+            "{source}"
+        );
+        assert_eq!(
+            read("c/Far.md"),
+            "[x](../b/Target.md#Part) [[../b/Target#Part|y]] [[Target#Part]] [z](../a/Src.md#Stay)"
+        );
     }
 
     /// The editor counts every line break as one, whatever is on disk.

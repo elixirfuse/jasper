@@ -9,6 +9,7 @@
 //! [`crate`] shell wires it into commands.
 
 mod cache;
+mod link_text;
 mod parser;
 mod resolver;
 mod rewriter;
@@ -19,6 +20,8 @@ mod tag_rename_fm;
 #[cfg(test)]
 mod link_forms_tests;
 #[cfg(test)]
+mod rewrite_forms_tests;
+#[cfg(test)]
 mod tests;
 
 // Re-export public types and functions
@@ -26,8 +29,9 @@ pub use cache::types::{
     BlockCache, HeadingCache, ListItemCache, PosLoc, PosSpan, RichLinkCache, SectionCache, TagCache,
 };
 pub use cache::{BacklinkHit, FileMeta, FileMetadata, LinkRef, MetadataCache};
+pub(crate) use link_text::{rebase_links, rebased, rewrite_targets, LinkTarget};
 pub use resolver::resolve_target;
-pub(crate) use rewriter::rewrite_links_matcher;
+pub(crate) use rewriter::{retarget_links, rewrite_links_matcher};
 pub use rewriter::{rewrite_links, RewriteError, RewriteReport};
 pub(crate) use rich_parser::{fence_opener, is_fence_closer};
 pub use tag_rename::{

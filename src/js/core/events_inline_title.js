@@ -40,7 +40,7 @@ async function _commitInlineTitleRename(el) {
   };
   try {
     const updateLinks = typeof _shouldUpdateLinksOnRename === 'function'
-      ? await _shouldUpdateLinksOnRename(oldRel, false) : true;
+      ? await _shouldUpdateLinksOnRename(oldRel, newRel, false) : true;
     // Also re-points this note's tabs in other panes, and holds their saves
     // while the rename runs (see _renameWithOpenTabs in file_tree.js).
     const res = await _renameWithOpenTabs(oldRel, newRel,

@@ -80,11 +80,11 @@ jobs:
           X64_SHA=$(resolve_sha "$X64_DIGEST" "$X64_URL")
 
           # Derive the literal arch token tauri-action baked into each filename
-          # (jasper_<version>_<arch>.dmg) instead of assuming "aarch64"/"x64" —
+          # (Jasper_<version>_<arch>.dmg) instead of assuming "aarch64"/"x64" —
           # whatever it actually is becomes the Cask's `arch arm:`/`intel:`
           # value, which the `url` stanza below re-embeds via `#{arch}`.
           strip_arch_token() {
-            local name="$1" prefix="jasper_${VERSION}_" stripped
+            local name="$1" prefix="Jasper_${VERSION}_" stripped
             stripped="${name#"$prefix"}"
             echo "${stripped%.dmg}"
           }
@@ -123,14 +123,14 @@ jobs:
             sha256 arm:   "${{ steps.assets.outputs.aarch64_sha }}",
                    intel: "${{ steps.assets.outputs.x64_sha }}"
 
-            url "https://github.com/${{ github.repository }}/releases/download/v#{version}/jasper_#{version}_#{arch}.dmg"
+            url "https://github.com/${{ github.repository }}/releases/download/v#{version}/Jasper_#{version}_#{arch}.dmg"
             name "Jasper"
             desc "Local-first Markdown vault editor with wikilinks and a graph view"
             homepage "https://github.com/${{ github.repository }}"
 
             depends_on macos: :big_sur
 
-            app "jasper.app"
+            app "Jasper.app"
 
             zap trash: [
               "~/Library/Application Support/com.whit3rabbit.jasper",

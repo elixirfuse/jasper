@@ -371,7 +371,8 @@ pub(super) fn parse_blocks(src: &str, mapper: &Utf16Mapper) -> BlockParseOutput 
     let mut unclosed = [usize::MAX; 2];
 
     // Frontmatter on line 0 (`---` ... `---` or `...`).
-    if !lines.is_empty() && lines[0].text.trim_end() == "---" {
+    let first = lines.first().map(|l| l.text.trim_end());
+    if first.is_some_and(|t| t.strip_prefix('\u{feff}').unwrap_or(t) == "---") {
         for (j, fm_line) in lines.iter().enumerate().skip(1) {
             let t = fm_line.text.trim_end();
             if t == "---" || t == "..." {

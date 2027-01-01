@@ -28,7 +28,7 @@ function _parseOutline(text) {
   if (typeof text !== 'string' || !text) return out;
   const lines = text.split(/\r?\n/);
   let i = 0;
-  if (/^---\s*$/.test(lines[0] || '')) {
+  if (/^\uFEFF?---\s*$/.test(lines[0] || '')) {
     for (i = 1; i < lines.length; i++) {
       if (/^(---|\.\.\.)\s*$/.test(lines[i])) { i++; break; }
     }

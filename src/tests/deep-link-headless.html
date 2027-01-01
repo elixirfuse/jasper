@@ -112,6 +112,7 @@ async function clickDialog(which) {
     assert('jasper/obsidian hrefs classified', _isDeepLinkHref('jasper://x') && _isDeepLinkHref(' OBSIDIAN://x') && !_isDeepLinkHref('https://x') && !_isDeepLinkHref('Note.md'));
     assert('append adds newline', _applyDeepLinkWrite('a', 'b', 'append') === 'a\nb');
     assert('prepend goes after frontmatter', _applyDeepLinkWrite('---\nk: v\n---\nbody', 'top', 'prepend') === '---\nk: v\n---\ntop\nbody');
+    assert('prepend keeps a byte order mark first', _applyDeepLinkWrite('\uFEFF---\nk: v\n---\nbody', 'top', 'prepend') === '\uFEFF---\nk: v\n---\ntop\nbody');
     assert('overwrite replaces', _applyDeepLinkWrite('a', 'b', 'overwrite') === 'b');
     assert('suffix collision name', _deepLinkSuffixed('A/X.md', 2) === 'A/X 2.md' && _deepLinkSuffixed('X.md', 0) === 'X.md');
     assert('heading -> line (skips frontmatter)', _deepLinkHeadingLine(files['Note.md'], 'two') === 6, String(_deepLinkHeadingLine(files['Note.md'], 'two')));

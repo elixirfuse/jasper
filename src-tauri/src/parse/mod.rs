@@ -17,7 +17,7 @@ pub use extract::extract;
 /// Frontmatter key/value parser and frontmatter skipper (shared by search, metadata, render).
 pub(crate) use extract::{
     extract_frontmatter, frontmatter_key_kinds, frontmatter_key_order, frontmatter_tags,
-    skip_frontmatter,
+    skip_frontmatter, strip_bom,
 };
 pub use render::{render, render_for_publish, render_note, PublishHeading, RenderedPublishPage};
 pub use subpath::slice_subpath;

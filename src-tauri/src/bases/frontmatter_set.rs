@@ -10,6 +10,8 @@
 //! that is exactly `---` opens, `---` or `...` closes) so a key written here is
 //! a key the metadata cache reads back.
 
+use crate::parse::strip_bom;
+
 /// Characters that may not START a plain (unquoted) key: YAML indicators
 /// that would change the line's meaning (list item, comment, flow
 /// collection, anchor/alias/tag, quoting, block scalar).
@@ -150,14 +152,16 @@ fn eol_of(content: &str) -> &'static str {
 fn put_lines(content: &str, key: &str, new_line: Option<String>) -> Result<String, String> {
     let eol = eol_of(content);
 
-    let lead = content.len() - content.trim_start().len();
+    let text = strip_bom(content);
+    let bom = &content[..content.len() - text.len()];
+    let lead = content.len() - text.trim_start().len();
     let (prefix, body) = content.split_at(lead);
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
 
     let has_open = lines.first().is_some_and(|l| bare(l) == "---");
     if !has_open {
         return Ok(match new_line {
-            Some(l) => format!("---{eol}{l}{eol}---{eol}{content}"),
+            Some(l) => format!("{bom}---{eol}{l}{eol}---{eol}{text}"),
             None => content.to_string(),
         });
     }
@@ -204,7 +208,8 @@ fn put_lines(content: &str, key: &str, new_line: Option<String>) -> Result<Strin
 /// Lowercased top-level keys of `content`'s frontmatter (same fence rules as
 /// [`set_frontmatter_value`]). Errors on an unterminated block.
 fn frontmatter_keys(content: &str) -> Result<Vec<String>, String> {
-    let lines: Vec<&str> = content.trim_start().split_inclusive('\n').collect();
+    let text = strip_bom(content).trim_start();
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
     if !lines.first().is_some_and(|l| bare(l) == "---") {
         return Ok(Vec::new());
     }
@@ -335,7 +340,26 @@ pub fn add_missing_frontmatter_keys(
 #[cfg(test)]
 mod tests {
     use super::set_frontmatter_value as set;
+    use super::{add_missing_frontmatter_keys, set_frontmatter_value};
     use crate::parse::extract_frontmatter;
+
+    /// Windows editors start a file with a byte order mark. Taken for text, it
+    /// hid the block, and an edit put a second one above it.
+    #[test]
+    fn a_byte_order_mark_stays_first_and_hides_nothing() {
+        let note = "\u{feff}---\na: 1\n---\nbody\n";
+        let set = |key, value| set_frontmatter_value(note, key, value).unwrap();
+        assert_eq!(set("a", Some("2")), "\u{feff}---\na: 2\n---\nbody\n");
+        assert_eq!(set("b", Some("2")), "\u{feff}---\na: 1\nb: 2\n---\nbody\n");
+        assert_eq!(set("a", None), "\u{feff}---\n---\nbody\n");
+        let bare = set_frontmatter_value("\u{feff}body\n", "a", Some("1")).unwrap();
+        assert_eq!(bare, "\u{feff}---\na: 1\n---\nbody\n");
+        let lines = ["a: 9".to_owned(), "c: 3".to_owned()];
+        assert_eq!(
+            add_missing_frontmatter_keys(note, &lines).unwrap().unwrap(),
+            "\u{feff}---\na: 1\nc: 3\n---\nbody\n"
+        );
+    }
 
     #[test]
     fn replaces_existing_key_preserving_everything_else() {

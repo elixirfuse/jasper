@@ -612,6 +612,37 @@ fn crlf_frontmatter_is_skipped_by_the_index_and_rewritten_by_tag_rename() {
 }
 
 #[test]
+fn a_byte_order_mark_hides_no_frontmatter() {
+    let md = "\u{feff}---\nstatus: #active\ntags: [old]\n---\n# Title\nBody #old [[Real]]\n";
+    let meta = crate::metadata::parser::parse_one(md);
+    assert_eq!(meta.frontmatter.unwrap()["status"], "#active");
+    assert_eq!(
+        meta.frontmatter_raw.as_deref(),
+        Some("status: #active\ntags: [old]")
+    );
+    assert_eq!((meta.links.len(), meta.links[0].line), (1, 6));
+    assert!(
+        !meta.tags.iter().any(|t| t.contains("active")),
+        "{:?}",
+        meta.tags
+    );
+    assert_eq!(crate::parse::frontmatter_tags(md), ["old"]);
+    let html = crate::parse::render(md, |t| Some(t.to_string()));
+    assert!(!html.contains("status"), "{html}");
+
+    // Writers keep the mark first.
+    let mapper = super::tag_rename::TagMapper::new("old", "new");
+    let (out, n) = super::tag_rename::rewrite_tags_in_text(md, &mapper);
+    assert_eq!(n, 2, "{out:?}");
+    assert!(out.starts_with("\u{feff}---\n"), "{out:?}");
+    let out = crate::cli::ops::insert_text(md, "top", None, false, true).unwrap();
+    assert!(
+        out.starts_with("\u{feff}---\n") && out.contains("---\ntop\n"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn a_rename_leaves_links_to_another_note_of_the_same_name_alone() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -47,7 +47,7 @@ function updateWordCountFromDoc(doc) {
 // letters, digits (`1,000.5` is one number), hyphens and apostrophes (so a
 // bullet's lone `-` is a word and `|` or `#` is not); each CJK character is a
 // word of its own; characters are the length of the rest of the text.
-const _FRONTMATTER_RE = /^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
+const _FRONTMATTER_RE = /^\uFEFF?---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
 const _CJK = '\\u3041-\\u3096\\u30A0-\\u30FF\\u3400-\\u4DB5\\u4E00-\\u9FCB\\uF900-\\uFA6A\\u2E80-\\u2FD5\\uFF5F-\\uFF9F\\u31F0-\\u31FF\\u3220-\\u3243\\u3280-\\u337F';
 const _WORD_RE = new RegExp(
   `(?:[0-9]+(?:[.,][0-9]+)*|(?![${_CJK}])[\\-'\u2019\\p{L}\\p{M}])+|[${_CJK}]`,

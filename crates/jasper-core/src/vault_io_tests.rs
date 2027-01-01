@@ -200,3 +200,19 @@ fn walks_do_not_descend_into_symlinked_folders() {
     std::os::unix::fs::symlink(&root, &alias).unwrap();
     assert_eq!(collect_all_files(&alias), ["sub/in.md"]);
 }
+
+#[test]
+fn the_tree_sorts_numbers_as_numbers_and_ignores_case() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Day 10.md", "Day 2.md", "Zebra.md", "apple.md"] {
+        std::fs::write(dir.path().join(name), "").unwrap();
+    }
+    let names = |sort| {
+        let nodes = read_tree_sorted(dir.path(), sort).unwrap();
+        nodes.into_iter().map(|n| n.name).collect::<Vec<_>>()
+    };
+    let mut expected = vec!["apple.md", "Day 2.md", "Day 10.md", "Zebra.md"];
+    assert_eq!(names(TreeSort::Alpha), expected);
+    expected.reverse();
+    assert_eq!(names(TreeSort::AlphaDesc), expected);
+}

@@ -34,10 +34,18 @@ pub fn extract(markdown: &str) -> DocMeta {
     DocMeta { wikilinks, tags }
 }
 
+/// `s` without the byte order mark that Windows editors put first in a file. It
+/// is no text and no white space to Rust, so a check of the first line must take
+/// it off, and a writer must put it back first.
+pub(crate) fn strip_bom(s: &str) -> &str {
+    s.strip_prefix('\u{feff}').unwrap_or(s)
+}
+
 /// If `s` starts with a YAML frontmatter block (`---\n` … `\n---\n` or
 /// `\n...\n`, LF or CRLF), return the portion of `s` after the closing delimiter.
-/// Otherwise return `s` unchanged.
+/// Otherwise return `s`, without a byte order mark.
 pub(crate) fn skip_frontmatter(s: &str) -> &str {
+    let s = strip_bom(s);
     // CRLF too: `extract_frontmatter` and the plugin metadata parser already
     // accept a `---\r\n` opener, so rejecting it here rendered and indexed
     // that YAML as body text.
@@ -74,7 +82,7 @@ pub(crate) fn skip_frontmatter(s: &str) -> &str {
 pub(crate) fn extract_frontmatter(
     content: &str,
 ) -> Option<std::collections::HashMap<String, String>> {
-    let body = content.trim_start();
+    let body = strip_bom(content).trim_start();
     let mut lines = body.lines();
     if lines.next()? != "---" {
         return None;
@@ -169,7 +177,7 @@ pub(crate) fn extract_frontmatter(
 /// block list, a `[a, b]` list, or text split at commas and spaces, the same
 /// shapes the tag rename rewrites.
 pub(crate) fn frontmatter_tags(content: &str) -> Vec<String> {
-    let content = content.trim_start();
+    let content = strip_bom(content).trim_start();
     let fm = &content[..content.len() - skip_frontmatter(content).len()];
     let mut tags = Vec::new();
     let mut in_tags = false;

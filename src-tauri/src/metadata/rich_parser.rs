@@ -119,7 +119,7 @@ fn parse_frontmatter_span(idx: &LineIndex<'_>) -> Option<(String, PosSpan, usize
     if idx.lines.is_empty() {
         return None;
     }
-    if idx.line_text(0).trim_end() != "---" {
+    if crate::parse::strip_bom(idx.line_text(0)).trim_end() != "---" {
         return None;
     }
     for i in 1..idx.lines.len() {

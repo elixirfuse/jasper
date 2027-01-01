@@ -60,6 +60,7 @@ struct FmEntry {
 /// `bases::frontmatter_set`: leading whitespace skipped, a line that is
 /// exactly `---` opens and closes. An unclosed fence is treated as body.
 fn split_frontmatter(text: &str) -> (Option<Vec<String>>, String) {
+    let text = crate::parse::strip_bom(text);
     let trimmed = text.trim_start();
     let lines: Vec<&str> = trimmed.lines().collect();
     if lines.first().map(|l| l.trim_end()) != Some("---") {

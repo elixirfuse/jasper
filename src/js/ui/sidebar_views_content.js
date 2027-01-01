@@ -28,7 +28,7 @@ function _parseOutline(text) {
   if (typeof text !== 'string' || !text) return out;
   const lines = text.split(/\r?\n/);
   let i = 0;
-  if (/^---\s*$/.test(lines[0] || '')) {
+  if (/^\uFEFF?---\s*$/.test(lines[0] || '')) {
     for (i = 1; i < lines.length; i++) {
       if (/^(---|\.\.\.)\s*$/.test(lines[i])) { i++; break; }
     }
@@ -77,7 +77,7 @@ async function _renderOutgoing(body, ctx) {
   const rows = await Promise.all([...seen.values()].map(async l => {
     if ('resolved' in l) return { l, resolved: l.resolved || null };
     let resolved = null;
-    try { resolved = await api.resolveWikilink(l.link); } catch (_) { /* treat as unresolved */ }
+    try { resolved = await api.resolveWikilink(l.link, ctx.path); } catch (_) { /* treat as unresolved */ }
     return { l, resolved };
   }));
   if (!ctx.isCurrent()) return;

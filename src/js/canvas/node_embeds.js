@@ -83,7 +83,7 @@ function _canvasRenderFileNode(state, node, nodeEl, contentEl, placeholderEl) {
 
     if (window.__TAURI__ && typeof api !== 'undefined') {
       const fetchHtml = subpath && api.readFile && api.renderMarkdownFragment
-        ? api.readFile(resolvedPath).then(raw => api.renderMarkdownFragment(_canvasExtractSubpath(raw, subpath)))
+        ? api.readFile(resolvedPath).then(raw => api.renderMarkdownFragment(_canvasExtractSubpath(raw, subpath), resolvedPath))
         : (api.renderMarkdown ? api.renderMarkdown(resolvedPath) : Promise.reject());
       fetchHtml
         .then(html => _canvasRenderSanitizedMarkdown(mdDiv, html, resolvedPath, () => contentEl._renderSeq === seq && mdDiv.isConnected))

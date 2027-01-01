@@ -1,6 +1,8 @@
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
+use jasper_core::link_resolver::LinkIndex;
+
 /// 0-based position in a file (matches Obsidian's `Loc`).
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 pub struct PosLoc {
@@ -77,15 +79,29 @@ pub struct FileMeta {
     pub hash: String,
 }
 
-/// One `[[wikilink]]` occurrence with its source line.
+/// One `[[wikilink]]` or `[text](file)` occurrence with its source line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkRef {
-    /// Raw target text between `[[` and `]]` (alias stripped, not resolved).
+    /// Raw target text between `[[` and `]]` (alias stripped, not resolved), or
+    /// the decoded destination of a Markdown link.
     pub link: String,
+    /// Path part of a Markdown link's destination, `None` for a wikilink. The
+    /// two resolve differently (see [`LinkRef::resolve`]).
+    pub md_path: Option<String>,
     /// Display text (the alias side, or the target if none).
     pub display: String,
     /// 1-based source line number.
     pub line: usize,
+}
+
+impl LinkRef {
+    /// The file this link opens when it stands in the note `source`.
+    pub fn resolve(&self, index: &LinkIndex, source: &str) -> Option<String> {
+        match &self.md_path {
+            Some(path) => index.resolve_path_from(path, source),
+            None => index.resolve_from(&self.link, source),
+        }
+    }
 }
 
 /// Parsed metadata for a single file's content (deduplicated by hash).

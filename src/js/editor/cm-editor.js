@@ -225,7 +225,7 @@ const DEFAULT_PREFS = Object.freeze({
 // vault default. `null` inherits from the interface.
 function noteDirection(text, rtlDefault) {
   const head = String(text).slice(0, 4096);
-  const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head);
+  const block = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(head);
   const m = block && /^direction:[ \t]*["']?(ltr|rtl)\b/m.exec(block[1]);
   if (m) return m[1];
   return rtlDefault ? "rtl" : null;
@@ -495,7 +495,7 @@ function baseExtensions({ onChange, onPaste, slashSuggest, getActivePath }) {
 // opens with the caret there. Left at 0 it sat inside the hidden YAML, so the
 // first click revealed the YAML and the lines under the pointer moved before
 // CM6 placed the caret (it landed several lines above the click).
-const FRONTMATTER_RE = /^---\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
+const FRONTMATTER_RE = /^\uFEFF?---\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
 function bodyStart(text) {
   const m = FRONTMATTER_RE.exec(text || "");
   return m ? m[0].length : 0;

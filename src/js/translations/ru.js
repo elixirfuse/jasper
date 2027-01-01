@@ -180,6 +180,7 @@ TRANSLATIONS["ru"] = {
   "search.placeholder": "Поиск...",
   "search.type_to_search": "Начните вводить текст для поиска",
   "search.no_results": "Нет результатов",
+  "search.limited": "Показано совпадений: ${shown} из ${total}",
   "search.requires_tauri": "Для поиска требуется среда выполнения Tauri.",
   "settings.tab_general": "Основные",
   "settings.tab_editor": "Редактор",

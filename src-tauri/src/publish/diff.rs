@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
+use jasper_core::link_resolver::LinkIndex;
+
 use super::config::PublishSite;
 use super::manifest::{load_manifest, read_snapshot};
-use crate::metadata::resolve_target;
 use crate::parse::extract_frontmatter;
 use crate::security::resolve_in_vault;
 use crate::{MetadataCache, VaultError};
@@ -349,6 +350,7 @@ pub fn find_linked_files(
         .filter(|i| i.status == "new")
         .map(|i| i.path.as_str())
         .collect();
+    let index = LinkIndex::new(&all_candidates);
     let mut visited: HashSet<String> = selected_paths.iter().cloned().collect();
     let mut queue: VecDeque<String> = selected_paths.iter().cloned().collect();
     let mut added = Vec::new();
@@ -365,7 +367,7 @@ pub fn find_linked_files(
         if let Some(fm) = cache.files.get(&src) {
             if let Some(meta) = cache.meta.get(&fm.hash) {
                 for link in &meta.links {
-                    if let Some(resolved) = resolve_target(&link.link, &all_candidates) {
+                    if let Some(resolved) = link.resolve(&index, &src) {
                         if visited.insert(resolved.clone()) && new_set.contains(resolved.as_str()) {
                             added.push(resolved.clone());
                             queue.push_back(resolved);

@@ -36,7 +36,8 @@ fn collect(
 
 #[test]
 fn build_emits_progress_then_ready_and_fills_cache() {
-    let (_d, root) = vault(70); // > 2 chunks
+    let total = 2 * CHUNK + 6;
+    let (_d, root) = vault(total);
     let cache = RwLock::new(MetadataCache::default());
     let status = IndexStatus::default();
     let g = status.begin();
@@ -44,15 +45,15 @@ fn build_emits_progress_then_ready_and_fills_cache() {
 
     let (out, events) = collect(&root, g, &cache, &status);
 
-    assert_eq!(out, BuildOutcome::Ready { files: 70 });
+    assert_eq!(out, BuildOutcome::Ready { files: total });
     assert!(!status.is_indexing());
     assert!(matches!(
         events.first(),
-        Some(IndexEvent::Progress(p)) if p.done == 0 && p.total == 70 && p.indexing && p.generation == g
+        Some(IndexEvent::Progress(p)) if p.done == 0 && p.total == total && p.indexing && p.generation == g
     ));
     assert!(matches!(
         events.last(),
-        Some(IndexEvent::Ready(p)) if p.done == 70 && p.total == 70 && !p.indexing && p.generation == g
+        Some(IndexEvent::Ready(p)) if p.done == total && p.total == total && !p.indexing && p.generation == g
     ));
     assert_eq!(
         events
@@ -62,13 +63,13 @@ fn build_emits_progress_then_ready_and_fills_cache() {
         1
     );
     let c = cache.read().unwrap();
-    assert_eq!(c.files.len(), 70);
+    assert_eq!(c.files.len(), total);
     // Link maps were recomputed at the end: same answer as a full sync build.
     let full = MetadataCache::build(&root).unwrap();
     assert_eq!(hits(&c), hits(&full));
-    assert!(c.backlinks("note0.md").len() >= 69);
+    assert!(c.backlinks("note0.md").len() >= total - 1);
     let p = status.progress();
-    assert_eq!((p.done, p.total, p.indexing), (70, 70, false));
+    assert_eq!((p.done, p.total, p.indexing), (total, total, false));
 }
 
 #[test]

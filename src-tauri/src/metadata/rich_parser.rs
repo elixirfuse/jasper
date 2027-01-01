@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
+use crate::parse::md_links::local_links;
 use crate::parse::scanner::{scan, split_alias, Span};
 
 use super::cache::types::{
@@ -118,7 +119,7 @@ fn parse_frontmatter_span(idx: &LineIndex<'_>) -> Option<(String, PosSpan, usize
     if idx.lines.is_empty() {
         return None;
     }
-    if idx.line_text(0).trim_end() != "---" {
+    if crate::parse::strip_bom(idx.line_text(0)).trim_end() != "---" {
         return None;
     }
     for i in 1..idx.lines.len() {
@@ -317,6 +318,36 @@ pub(crate) fn extract_rich(content: &str) -> RichMetadata {
         }
         Span::Text(_) => {}
     });
+    let md_links = local_links(body);
+    // `LineIndex` is only linear when asked in text order, and an image inside
+    // a link starts before the link ends.
+    let mut offsets: Vec<usize> = md_links
+        .iter()
+        .flat_map(|l| [l.link.range.start, l.link.range.end])
+        .map(|at| body_byte_start + at)
+        .collect();
+    offsets.sort_unstable();
+    let locs: HashMap<usize, PosLoc> = offsets.iter().map(|&at| (at, idx.loc_at(at))).collect();
+    for l in md_links {
+        let range = body_byte_start + l.link.range.start..body_byte_start + l.link.range.end;
+        let item = RichLinkCache {
+            link: l.target(),
+            original: content[range.clone()].to_owned(),
+            display_text: body[l.link.text.clone()].trim().to_owned(),
+            position: PosSpan {
+                start: locs[&range.start],
+                end: locs[&range.end],
+            },
+        };
+        if l.link.is_image {
+            embeds.push(item);
+        } else {
+            rich_links.push(item);
+        }
+    }
+    for list in [&mut rich_links, &mut embeds] {
+        list.sort_by_key(|l| l.position.start.offset);
+    }
 
     // Block pass: headings, sections, list items, and `^block-id` blocks.
     let mut cur_kind: Option<&'static str> = None;

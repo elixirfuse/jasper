@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use walkdir::{DirEntry, WalkDir};
 
+use crate::natural_order::natural_cmp;
 use crate::security::{
     resolve_in_vault, FileNode, VaultError, MAX_BINARY_FILE_SIZE, MAX_TEXT_FILE_SIZE,
 };
@@ -118,9 +119,15 @@ pub fn read_tree_sorted(root: &Path, sort: TreeSort) -> Result<Vec<FileNode>, Va
     let walker = WalkDir::new(root)
         .max_open(10)
         .max_depth(MAX_VAULT_WALK_DEPTH);
+    let by_name = |a: &DirEntry, b: &DirEntry| {
+        natural_cmp(
+            &a.file_name().to_string_lossy(),
+            &b.file_name().to_string_lossy(),
+        )
+    };
     let walker = match sort {
-        TreeSort::Alpha => walker.sort_by_file_name(),
-        TreeSort::AlphaDesc => walker.sort_by(|a, b| b.file_name().cmp(a.file_name())),
+        TreeSort::Alpha => walker.sort_by(by_name),
+        TreeSort::AlphaDesc => walker.sort_by(move |a, b| by_name(b, a)),
     };
     let walker = walker
         .into_iter()

@@ -218,7 +218,7 @@ impl Closers {
 /// the end of the note is not a fence: a stray "```" must not hide every link
 /// below it. With `open_ended` one that starts at column 0 is, as the renderer
 /// shows that text as code.
-pub(super) fn fenced_blocks(s: &str, open_ended: bool) -> Vec<Range<usize>> {
+pub fn fenced_blocks(s: &str, open_ended: bool) -> Vec<Range<usize>> {
     let bytes = s.as_bytes();
     if !s.contains("```") && !s.contains("~~~") {
         return Vec::new();

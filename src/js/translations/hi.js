@@ -180,6 +180,7 @@ TRANSLATIONS["hi"] = {
   "search.placeholder": "खोजें...",
   "search.type_to_search": "खोजने के लिए टाइप करें",
   "search.no_results": "कोई परिणाम नहीं",
+  "search.limited": "${total} में से ${shown} परिणाम दिखाए जा रहे हैं",
   "search.requires_tauri": "खोज के लिए Tauri रनटाइम की आवश्यकता है।",
   "settings.tab_general": "सामान्य",
   "settings.tab_editor": "संपादक",

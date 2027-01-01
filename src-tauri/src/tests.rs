@@ -1318,13 +1318,22 @@ fn search_is_accent_and_translit_insensitive() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.md"), "Visit Łódź for a café\nStraße\n").unwrap();
     let q = crate::search::parse_query("lodz cafe");
-    assert_eq!(crate::search::search_vault(dir.path(), &q).len(), 1);
+    assert_eq!(
+        crate::search::search_vault(dir.path(), &q, &[], &|| false).total,
+        1
+    );
     let q = crate::search::parse_query("strasse");
-    assert_eq!(crate::search::search_vault(dir.path(), &q).len(), 1);
+    assert_eq!(
+        crate::search::search_vault(dir.path(), &q, &[], &|| false).total,
+        1
+    );
     // Letters with two marks.
     std::fs::write(dir.path().join("b.md"), "Phở Việt Nam tiệm\n").unwrap();
     let q = crate::search::parse_query("pho Viet tiem");
-    assert_eq!(crate::search::search_vault(dir.path(), &q).len(), 1);
+    assert_eq!(
+        crate::search::search_vault(dir.path(), &q, &[], &|| false).total,
+        1
+    );
 }
 
 #[test]

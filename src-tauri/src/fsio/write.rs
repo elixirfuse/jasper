@@ -17,6 +17,27 @@ pub fn atomic_write(target: &Path, contents: &str) -> Result<(), VaultError> {
     write_via_tmp(target, contents.as_bytes(), None, false, || Ok(()))
 }
 
+/// [`atomic_write`], refused with [`VaultError::Changed`] when the file no
+/// longer holds `expected`, the text `contents` was made from.
+pub(crate) fn atomic_replace(
+    target: &Path,
+    contents: &str,
+    expected: &str,
+) -> Result<(), VaultError> {
+    write_via_tmp(target, contents.as_bytes(), None, false, || {
+        let (mut f, meta) = open_regular_file(target)?;
+        let mut held = Vec::new();
+        if meta.len() == expected.len() as u64 {
+            std::io::Read::read_to_end(&mut f, &mut held)?;
+        }
+        if held == expected.as_bytes() {
+            Ok(())
+        } else {
+            Err(VaultError::Changed)
+        }
+    })
+}
+
 /// Atomic write that optionally restores a specific `mtime_ms`.
 ///
 /// Obsidian's `applyWriteOptions` preserves the file's apparent modified time

@@ -9,9 +9,13 @@
 
 mod common;
 
-use jasper_lib::search::{parse_query, search_vault};
+use jasper_lib::search::{parse_query, ParsedQuery, SearchHit};
 
 // ── helpers ───────────────────────────────────────────────
+
+fn search_vault(root: &std::path::Path, query: &ParsedQuery) -> Vec<SearchHit> {
+    jasper_lib::search::search_vault(root, query, &[], &|| false).hits
+}
 
 /// Build an extended vault with files needed for search tests.
 ///
@@ -251,7 +255,7 @@ fn tag_hit_has_tag_operator_label() {
 // ── relevance ranking ─────────────────────────────────────
 
 /// File order of a ranked result list (first occurrence of each path).
-fn file_order(hits: &[jasper_lib::search::SearchHit]) -> Vec<String> {
+fn file_order(hits: &[SearchHit]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for h in hits {
         if !out.contains(&h.rel_path) {
@@ -358,4 +362,49 @@ fn tag_filter_finds_frontmatter_and_nested_tags() {
         ["block.md", "list.md", "nested.md", "text.md"]
     );
     assert_eq!(found(&notes, "tag:work/x"), ["nested.md"]);
+}
+
+#[test]
+fn words_match_across_the_note_and_its_name() {
+    let notes = [
+        (
+            "apart.md",
+            "---\nx: 1\n---\nThe Café opens\n\nnew\nbudget for it, new\n",
+        ),
+        ("Budget 2027.md", "the cafe only\n"),
+        ("one.md", "cafe and nothing else\n"),
+        ("same.md", "cafe budget\ncafe alone\n"),
+    ];
+    let both = ["Budget 2027.md", "apart.md", "same.md"];
+    assert_eq!(found(&notes, "cafe budget"), both);
+    assert_eq!(found(&notes, "budget /caf. /"), both);
+    assert_eq!(found(&notes, "/^budget/ /opens$/"), ["apart.md"]);
+    assert!(
+        found(&notes, "/budget 2027/").is_empty(),
+        "regexes read lines"
+    );
+    assert!(found(&notes, "cafe budget missing").is_empty());
+
+    let dir = tempfile::TempDir::new().unwrap();
+    for (name, text) in notes {
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
+    let hits = search_vault(dir.path(), &parse_query("cafe new budget"));
+    // The fewest lines that show every word.
+    let lines: Vec<_> = hits.iter().map(|h| (h.line_no, &*h.snippet)).collect();
+    assert_eq!(lines, [(4, "The Café opens"), (7, "budget for it, new")]);
+    // Words together rank first, and then only the lines that have them all.
+    let hits = search_vault(dir.path(), &parse_query("cafe budget"));
+    assert_eq!(file_order(&hits)[0], "same.md");
+    assert_eq!(hits.iter().filter(|h| h.rel_path == "same.md").count(), 1);
+}
+
+#[test]
+fn a_section_or_line_must_hold_every_word_itself() {
+    let text = "# Plan\nred\n```\n# Other\n```\napple\n# Other\nred\n";
+    let notes = [("a.md", text), ("apple.md", "# Plan\nred\n")];
+    assert_eq!(found(&notes, "section:plan red apple"), ["a.md"]);
+    assert!(found(&notes, "section:other red apple").is_empty());
+    assert!(found(&notes, "line:2 red apple").is_empty());
+    assert_eq!(found(&notes, "line:2 red").len(), 2);
 }

@@ -41,7 +41,7 @@ registerSidebarView({ id: 'footnotes', titleKey: 'panel.footnotes', icon: _SV_IC
 // ── Slides (core plugin `slides`) ──
 // Slides are separated by a line holding only `---`, as in Obsidian.
 function _splitSlides(markdown) {
-  const lines = String(markdown).split(/\r?\n/);
+  const lines = String(markdown).replace(/^\uFEFF/, '').split(/\r?\n/);
   let i = 0;
   if (lines[0] === '---') {
     const end = lines.indexOf('---', 1);
@@ -82,7 +82,7 @@ async function startPresentation() {
     index = Math.max(0, Math.min(slides.length - 1, next));
     const mine = ++seq;
     counter.textContent = `${index + 1} / ${slides.length}`;
-    const html = await api.renderMarkdownFragment(slides[index]);
+    const html = await api.renderMarkdownFragment(slides[index], tab.path);
     if (mine !== seq) return;
     body.innerHTML = _sanitizeHtml(html);
     await _rewriteMediaSrcs(body);

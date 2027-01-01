@@ -9,16 +9,18 @@
 //!   `section:Heading` — match only lines under that heading
 //!   `[key]`           — frontmatter YAML key exists (any truthy value)
 //!   `[key:value]`     — frontmatter key equals value (string comparison)
-//!   bare terms        — matched as case-insensitive substrings in content
-//!   `/regex/`         — case-insensitive per-line match (`bases::regex_lite` subset)
+//!   bare terms        — case-insensitive substrings, each anywhere in the note or
+//!                       its file name (with `line:`/`section:`, in those lines)
+//!   `/regex/`         — case-insensitive match on any one line (`bases::regex_lite` subset)
 
 mod engine;
 mod exclude;
 mod mentions;
 mod query;
 mod rank;
+mod scan;
 
-pub use engine::{search_vault, SearchHit};
+pub use engine::{search_vault, SearchHit, SearchResults};
 pub use exclude::{excluded_patterns, is_excluded};
 pub use mentions::unlinked_mentions;
 pub use query::{parse_query, ParsedQuery, PropertyPredicate};

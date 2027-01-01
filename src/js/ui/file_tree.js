@@ -451,7 +451,7 @@ async function startRename(item, relPath, el) {
 
   if (!window.__TAURI__) return; // headless: no backend
   try {
-    const updateLinks = await _shouldUpdateLinksOnRename(relPath, isFolder);
+    const updateLinks = await _shouldUpdateLinksOnRename(relPath, newRel, isFolder);
     // Re-points open tabs before anything else reads them: a later save would
     // otherwise write to the old path (recreating the note) and the watcher
     // and reading-view reads would miss the file.

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "jasper",
+  "productName": "Jasper",
   "version": "0.1.0",
   "identifier": "com.whit3rabbit.jasper",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "jasper",
+        "title": "Jasper",
         "width": 1440,
         "height": 900,
         "resizable": true,
@@ -80,7 +80,12 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "wix": {
+        "upgradeCode": "fbad0c67-ca54-50ef-a018-15af2c7c4d8a"
+      }
+    }
   },
   "plugins": {
     "deep-link": {

@@ -145,7 +145,7 @@ function parseBlocks(src) {
   let frontmatter = null;
   let i = 0;
 
-  if (lines.length && lines[0].text.trimEnd() === "---") {
+  if (lines.length && /^\uFEFF?---$/.test(lines[0].text.trimEnd())) {
     for (let j = 1; j < lines.length; j++) {
       const t = lines[j].text.trimEnd();
       if (t === "---" || t === "...") {

@@ -43,7 +43,7 @@ function _applyDeepLinkWrite(existing, content, mode) {
   const add = content || '';
   if (mode === 'overwrite') return add;
   if (mode === 'prepend') {
-    const fm = /^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)\s*(?:\r?\n|$)/.exec(old);
+    const fm = /^\uFEFF?---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)\s*(?:\r?\n|$)/.exec(old);
     const head = fm ? fm[0] : '';
     const body = old.slice(head.length);
     const sep = add && body && !add.endsWith('\n') ? '\n' : '';

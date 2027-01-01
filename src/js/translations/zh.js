@@ -181,6 +181,7 @@ TRANSLATIONS["zh"] = {
   "search.placeholder": "搜索...",
   "search.type_to_search": "输入以进行搜索",
   "search.no_results": "无搜索结果",
+  "search.limited": "显示 ${total} 个匹配项中的 ${shown} 个",
   "search.requires_tauri": "搜索需要 Tauri 运行环境。",
   "settings.tab_general": "通用设置",
   "settings.tab_editor": "编辑器设置",

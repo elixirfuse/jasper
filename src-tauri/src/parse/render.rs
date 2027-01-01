@@ -2,6 +2,8 @@ use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 
 use crate::parse::scanner::split_alias;
+use jasper_core::link_path::{local_target, percent_encode_href};
+use jasper_core::link_resolver::LinkIndex;
 
 /// Heading metadata extracted while rendering a Markdown note for Publish.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +24,31 @@ pub struct RenderedPublishPage {
     /// a `%%comment%%` reaches the public search index or link graph.
     pub wikilinks: Vec<String>,
     pub tags: Vec<String>,
+}
+
+/// [`render_with`] without a note: Markdown destinations stay as written.
+pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>) -> String {
+    render_with(markdown, resolve_wikilink, |_| None)
+}
+
+/// Render the text of the note `source`, whose links lead to `vault_files`.
+/// Every resolved link and image names its file by vault path, so the frontend
+/// needs no note to follow a relative one.
+pub fn render_note(markdown: &str, source: &str, vault_files: &[String]) -> String {
+    let index = LinkIndex::new(vault_files);
+    render_with(
+        markdown,
+        |target| index.resolve_from(target, source),
+        |dest| {
+            let (path, fragment) = local_target(dest)?;
+            let mut href = percent_encode_href(&index.resolve_path_from(&path, source)?);
+            if let Some(f) = fragment {
+                href.push('#');
+                href.push_str(f);
+            }
+            Some(href)
+        },
+    )
 }
 
 /// Render `markdown` to sanitized HTML with resolved wikilinks.
@@ -51,7 +78,14 @@ pub struct RenderedPublishPage {
 /// after sanitization (reading_view.js::_rewriteMediaSrcs), keeping the parser
 /// pure and token-free; the scheme allowlist is defensive insurance for any
 /// raw-HTML `<img src="jasper-vault://…">` block a note might contain.
-pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>) -> String {
+///
+/// `resolve_md_dest` gets the destination of each Markdown link and image as
+/// written and returns a finished href, or `None` to keep it.
+fn render_with(
+    markdown: &str,
+    resolve_wikilink: impl Fn(&str) -> Option<String>,
+    resolve_md_dest: impl Fn(&str) -> Option<String>,
+) -> String {
     // Pre-process `![[embed]]` and `[[wikilink]]` syntax in a single scan
     // before handing off to pulldown-cmark (see `preprocess_links`).
     // Frontmatter is dropped, as in Obsidian (it shows in the properties
@@ -77,14 +111,19 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
         | Options::ENABLE_MATH
         | Options::ENABLE_FOOTNOTES;
     let parser = Parser::new_ext(&preprocessed, opts);
-
-    let mut html_output = String::with_capacity(preprocessed.len() + 128);
     // Obsidian syntax pulldown lacks: `==highlights==`, `> [!callouts]`,
     // and anchor-safe footnotes (see `inline.rs`).
-    pulldown_cmark::html::push_html(
-        &mut html_output,
-        super::inline::transform(parser).into_iter(),
-    );
+    let mut events = super::inline::transform(parser);
+    for ev in &mut events {
+        if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = ev {
+            if let Some(href) = resolve_md_dest(dest_url) {
+                *dest_url = CowStr::from(href);
+            }
+        }
+    }
+
+    let mut html_output = String::with_capacity(preprocessed.len() + 128);
+    pulldown_cmark::html::push_html(&mut html_output, events.into_iter());
     let html_output = apply_image_sizes(&html_output);
 
     // Sanitize: strip raw HTML / event-handler attributes / dangerous URIs

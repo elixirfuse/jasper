@@ -263,7 +263,7 @@ export class CalloutBlockWidget extends WidgetType {
     const fn = this.callbacks?.renderMarkdownFragment;
     if (typeof fn !== "function") return;
     try {
-      const html = await fn(bodyText);
+      const html = await fn(bodyText, this.callbacks?.getActivePath?.());
       if (contentEl.isConnected && html) {
         contentEl.innerHTML = sanitizeFragmentHtml(html);
       }

@@ -91,6 +91,7 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, ar
     const o = _parseOutline('---\ntitle: x\n# not a heading\n---\n# One\n```\n# fenced\n```\n### Three ###\ntext');
     assert('outline skips frontmatter and fences', o.length === 2, JSON.stringify(o));
     assert('outline levels/lines', o[0].level === 1 && o[0].line === 5 && o[1].level === 3 && o[1].text === 'Three' && o[1].line === 9, JSON.stringify(o));
+    assert('a byte order mark hides no frontmatter', _parseOutline('\uFEFF---\n# no\n---\n# One')[0].line === 4);
     assert('unterminated frontmatter is not skipped', _parseOutline('---\n# H').length === 1);
 
     const crlf = _parseOutline('---\r\ntitle: x\r\n---\r\n# One\r\n```\r\n# fenced\r\n```\r\n## Two\r\n');

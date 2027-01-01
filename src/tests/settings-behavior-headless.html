@@ -89,7 +89,8 @@
   eq('1c absolute', formatInternalLink('assets/img.png', 'x/y.md', { embed: true }), '![[assets/img.png]]');
   state.vaultConfig = { new_link_format: 'relative' };
   eq('1d relative up and over', formatInternalLink('assets/img.png', 'x/y.md', { embed: true }), '![[../assets/img.png]]');
-  eq('1e relative same folder', formatInternalLink('a/Note.md', 'a/Other.md'), '[[Note]]');
+  eq('1e relative same folder', formatInternalLink('assets/img.png', 'assets/Other.md'), '[[img.png]]');
+  eq('1e relative same folder, name used elsewhere too', formatInternalLink('a/Note.md', 'a/Other.md'), '[[./Note]]');
   state.vaultConfig = { use_wikilinks: false };
   eq('1f markdown embed encodes spaces', formatInternalLink('assets/my img.png', null, { embed: true }), '![](my%20img.png)');
   eq('1g markdown note link keeps .md', formatInternalLink('a/Note.md', 'z.md'), '[Note](a/Note.md)');
@@ -143,17 +144,18 @@
   const asked = [];
   window.confirm = (msg) => { asked.push(msg); return true; };
   state.vaultConfig = { auto_update_links: true };
-  eq('4a auto on: no prompt', [await _shouldUpdateLinksOnRename('Linked.md', false), asked.length], [true, 0]);
+  eq('4a auto on: no prompt', [await _shouldUpdateLinksOnRename('Linked.md', 'L.md', false), asked.length], [true, 0]);
   state.vaultConfig = {};
-  eq('4b off + no backlinks: skip, no prompt', [await _shouldUpdateLinksOnRename('Lonely.md', false), asked.length], [false, 0]);
+  eq('4b off + no backlinks: skip, no prompt', [await _shouldUpdateLinksOnRename('Lonely.md', 'Alone.md', false), asked.length], [false, 0]);
+  eq('4f off + no backlinks, moved: fix its own links, no prompt', [await _shouldUpdateLinksOnRename('Lonely.md', 'a/Lonely.md', false), asked.length], [true, 0]);
   eq('4c off + backlinks: prompt with distinct source count',
-    [await _shouldUpdateLinksOnRename('Linked.md', false), asked[0]],
+    [await _shouldUpdateLinksOnRename('Linked.md', 'L.md', false), asked[0]],
     [true, 'dialog.update_links_prompt {"name":"Linked.md","count":2}']);
   eq('4e attachment: the index cannot tell, so ask',
-    [await _shouldUpdateLinksOnRename('a/photo.png', false), asked[1]],
+    [await _shouldUpdateLinksOnRename('a/photo.png', 'a/p.png', false), asked[1]],
     [true, 'dialog.update_links_prompt {"name":"photo.png","count":"?"}']);
   window.confirm = () => false;
-  eq('4d folder rename asks and honors no', await _shouldUpdateLinksOnRename('Dir', true), false);
+  eq('4d folder rename asks and honors no', await _shouldUpdateLinksOnRename('Dir', 'D', true), false);
 
   // 5. layout flags
   const root = document.documentElement;

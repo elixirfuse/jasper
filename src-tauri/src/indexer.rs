@@ -10,8 +10,9 @@
 //! - `vault://index-ready`    `{generation, done, total}`
 //!
 //! Correctness model:
-//! - The build writes INTO the shared live cache in small chunks under the
-//!   cache write lock, instead of building a private cache and swapping it in.
+//! - Files are read and parsed WITHOUT the cache lock, on a few threads. The
+//!   results go INTO the shared live cache chunk by chunk under the write lock,
+//!   after a check that each file is still what was read, instead of building a private cache and swapping it in.
 //!   The watcher and save/rename/delete commands write into the same cache, so
 //!   any concurrent change is applied to the one cache in some serial order and
 //!   nothing is lost (a swap would discard edits made during the build).
@@ -30,11 +31,11 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::fsio::collect_indexable_files;
-use crate::metadata::MetadataCache;
+use crate::metadata::{scan_files, MetadataCache};
 
-/// Files indexed per write-lock acquisition. Small so a reader (backlinks
-/// badge, watcher reindex) waits for at most a few file reads, not the vault.
-const CHUNK: usize = 32;
+/// Files per round: read and parsed together, then stored under one short write
+/// lock. Enough to be worth starting threads for.
+const CHUNK: usize = 256;
 /// Minimum gap between two progress events (the final one is always sent).
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -182,17 +183,18 @@ pub fn run_build(
     let mut done = 0usize;
     let mut last_emit = Instant::now();
     for chunk in rels.chunks(CHUNK) {
+        let scans = scan_files(root, chunk);
         {
             let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
             if !status.is_current(generation) {
                 return BuildOutcome::Stale;
             }
-            for rel in chunk {
+            for (rel, scanned) in chunk.iter().zip(scans) {
                 // A parse panic on one attacker-written file must not kill the
-                // build (and leave the index "indexing" forever); skip it, the
-                // same guard the watcher uses.
+                // build (and leave the index "indexing" forever). The scan guards
+                // against it; this covers a file that changed and is read again.
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    c.index_path_no_recompute(root, rel)
+                    c.store_if_current(root, rel, scanned?)
                 }));
                 match res {
                     Ok(Ok(_)) => {}

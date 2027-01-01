@@ -118,7 +118,7 @@ async function _showReadingView(tab, leafId) {
     // way): render the tab's own text. Not cached, it is not the file's.
     const unsaved = tab.dirty && typeof tab.content === 'string';
     const html = unsaved
-      ? await api.renderMarkdownFragment(tab.content)
+      ? await api.renderMarkdownFragment(tab.content, tab.path)
       : await api.renderMarkdown(tab.path);
     if (!unsaved) tab._renderedHtml = html;
     // Only inject if this tab is still that leaf's active reading tab.
@@ -404,7 +404,7 @@ window._renderMarkdown = async function _renderMarkdownForPlugin(markdown, el, s
   const md = String(markdown ?? '');
   if (window.__TAURI__ && typeof api !== 'undefined' && typeof api.renderMarkdownFragment === 'function') {
     try {
-      const html = await api.renderMarkdownFragment(md);
+      const html = await api.renderMarkdownFragment(md, sourcePath);
       // Obsidian appends to `el`. When it already has content, render into a
       // wrapper so post-processors never run twice over what was there.
       const target = el.firstChild ? el.appendChild(document.createElement('div')) : el;

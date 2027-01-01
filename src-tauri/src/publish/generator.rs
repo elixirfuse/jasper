@@ -457,8 +457,8 @@ fn rebuild_site_with_manifest(
                         return heading_anchor(frag?);
                     }
                     let target = note_index
-                        .resolve(base)
-                        .or_else(|| all_index.resolve(base))?;
+                        .resolve_from(base, path)
+                        .or_else(|| all_index.resolve_from(base, path))?;
                     href_to(from_rel, &target, frag)
                 },
                 |raw_target| {
@@ -466,7 +466,7 @@ fn rebuild_site_with_manifest(
                     if base.is_empty() {
                         return heading_anchor(frag?);
                     }
-                    href_to(from_rel, &all_index.resolve(base)?, frag)
+                    href_to(from_rel, &all_index.resolve_from(base, path)?, frag)
                 },
                 |dest| {
                     let (base, frag) = match dest.split_once('#') {
@@ -518,7 +518,7 @@ fn rebuild_site_with_manifest(
 
         for raw_link in &rendered.wikilinks {
             let (base, _) = split_target_fragment(raw_link);
-            if let Some(target_path) = note_index.resolve(base) {
+            if let Some(target_path) = note_index.resolve_from(base, path) {
                 if target_path != *path {
                     if let Some(target_url) = url_map.get(&target_path) {
                         if seen_edges.insert((entry.output_rel.clone(), target_url.clone())) {

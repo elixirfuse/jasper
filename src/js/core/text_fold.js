@@ -5,9 +5,9 @@
    CM6 find panel via window.foldSearchPattern). Mirrors
    src-tauri/src/unicode_fold.rs::fold so frontend and backend matching agree
    (`cafe` ~ `Café`, `lodz` ~ `Łódź`, `strasse` ~ `Straße`).
-   Scope: Latin diacritics + the common non-decomposing Latin letters below,
-   plus Greek final sigma (ς→σ, so `Σ`/`σ`/`ς` all match). No CJK/Cyrillic
-   transliteration (NFD still strips marks such as `й`→`и`). Keep the table in
+   Scope: diacritics (Latin, Greek, Cyrillic: `й`→`и`) + the common
+   non-decomposing Latin letters below, plus Greek final sigma (ς→σ, so
+   `Σ`/`σ`/`ς` all match). Kana voicing marks are kept, no transliteration. Keep the table in
    sync with crates/jasper-core/src/unicode_fold.rs::translit.
    ═══════════════════════════════════════════════════════ */
 

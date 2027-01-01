@@ -84,6 +84,7 @@ fn bulk_remove_no_recompute_then_one_recompute_sweeps_meta_and_backlinks() {
         "ha".to_string(),
         FileMetadata {
             links: vec![LinkRef {
+                md_path: None,
                 link: "folder/b.md".to_string(),
                 display: "b".to_string(),
                 line: 1,
@@ -187,6 +188,7 @@ fn draft_overlay_supersedes_on_disk_in_backlinks_not_graph() {
         "h1".to_string(),
         FileMetadata {
             links: vec![LinkRef {
+                md_path: None,
                 link: "Ideas".to_string(),
                 display: "Ideas".to_string(),
                 line: 1,

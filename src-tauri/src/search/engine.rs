@@ -1,16 +1,22 @@
-//! Core search matching and execution engine.
+//! Vault search: scan every note in parallel, rank the notes, cap the answer.
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::cmp::Reverse;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::exclude::is_excluded;
 use super::query::ParsedQuery;
-// `collect_md_files` (vault walk) and `extract_frontmatter` (markdown parsing)
-// live in their proper lower layers now, so metadata no longer imports from
-// search; search imports them for its own use.
-use super::rank::score_file;
+use super::scan::{Matcher, NoteHits};
 use crate::fsio::collect_md_files;
-use crate::parse::{extract_frontmatter, frontmatter_tags};
-use crate::unicode_fold::fold;
+
+/// Notes in one answer. A word that is in most of a big vault would otherwise
+/// send the webview tens of thousands of rows nobody scrolls through.
+const MAX_NOTES: usize = 200;
+/// A few threads are enough to keep the disk and the page cache busy.
+const MAX_WORKERS: usize = 8;
+/// Below this many notes per thread, starting the thread costs more than it saves.
+const MIN_NOTES_PER_WORKER: usize = 64;
 
 /// A single search result hit.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -33,39 +39,119 @@ pub struct SearchHit {
     pub mtime: u64,
 }
 
-/// Search `root` vault using the given [`ParsedQuery`], returning ranked hits.
+/// What a search found.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct SearchResults {
+    /// The hits of the best [`MAX_NOTES`] notes, a limited number per note.
+    pub hits: Vec<SearchHit>,
+    /// How many hits there are in the whole vault.
+    pub total: usize,
+    /// A newer search made this one stop, so `hits` says nothing.
+    pub cancelled: bool,
+}
+
+/// Search the notes of `root`, except those an `excluded` pattern names.
 ///
-/// Each `.md` file is scanned; its hits are grouped and the groups ordered by
-/// relevance (`rank::score_file`, highest first; ties keep filesystem walk
-/// order). Lines within a file stay in document order.
-pub fn search_vault(root: &Path, query: &ParsedQuery) -> Vec<SearchHit> {
-    // Collect all markdown file paths under root (skip hidden).
-    let md_paths: Vec<std::path::PathBuf> = collect_md_files(root);
-    let folded_terms: Vec<String> = query.terms.iter().map(|t| fold(t)).collect();
+/// Hits are grouped by note and the notes ordered by relevance (see `rank.rs`,
+/// highest first; ties keep filesystem walk order). Lines within a note stay in
+/// document order. `stop` is asked before each note.
+pub fn search_vault(
+    root: &Path,
+    query: &ParsedQuery,
+    excluded: &[String],
+    stop: &(dyn Fn() -> bool + Sync),
+) -> SearchResults {
+    let notes = collect_md_files(root);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_WORKERS)
+        .min(notes.len() / MIN_NOTES_PER_WORKER + 1);
+    search_notes(root, &notes, query, excluded, stop, workers)
+}
 
-    let mut groups: Vec<(u32, Vec<SearchHit>)> = md_paths
-        .iter()
-        .filter_map(|abs_path| {
-            let rel_path = abs_path
-                .strip_prefix(root)
-                .ok()?
-                .to_string_lossy()
-                .replace('\\', "/");
-            let mut hits = scan_file(abs_path, &rel_path, query);
-            if hits.is_empty() {
-                return None;
+/// The best notes of one worker, by score and then by place in the walk.
+#[derive(Default)]
+struct Found {
+    notes: Vec<(Reverse<u32>, usize, NoteHits)>,
+    total: usize,
+}
+
+impl Found {
+    fn keep_best(&mut self) {
+        self.notes.sort_by_key(|n| (n.0, n.1));
+        self.notes.truncate(MAX_NOTES);
+    }
+}
+
+fn search_notes(
+    root: &Path,
+    notes: &[PathBuf],
+    query: &ParsedQuery,
+    excluded: &[String],
+    stop: &(dyn Fn() -> bool + Sync),
+    workers: usize,
+) -> SearchResults {
+    let matcher = Matcher::new(query);
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut found = Found::default();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(abs) = notes.get(at).filter(|_| !stop()) else {
+                found.keep_best();
+                return found;
+            };
+            let Ok(rel) = abs.strip_prefix(root) else {
+                continue;
+            };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            if is_excluded(&rel, excluded) {
+                continue;
             }
-            let score = score_file(&rel_path, &hits, &folded_terms);
-            for h in &mut hits {
-                h.score = score;
+            if let Some(hits) = matcher.scan(abs, &rel) {
+                found.total += hits.total;
+                found.notes.push((Reverse(hits.score), at, hits));
+                if found.notes.len() >= 2 * MAX_NOTES {
+                    found.keep_best();
+                }
             }
-            Some((score, hits))
+        }
+    };
+    let mut found = if workers < 2 {
+        work()
+    } else {
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+            let mut all = Found::default();
+            for thread in threads {
+                let part = thread
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                all.total += part.total;
+                all.notes.extend(part.notes);
+            }
+            all.keep_best();
+            all
         })
-        .collect();
-
-    // Stable: equal scores keep walk order.
-    groups.sort_by_key(|g| std::cmp::Reverse(g.0));
-    groups.into_iter().flat_map(|(_, hits)| hits).collect()
+    };
+    if stop() {
+        return SearchResults {
+            cancelled: true,
+            ..Default::default()
+        };
+    }
+    for (score, at, note) in &mut found.notes {
+        let mtime = mtime_ms(&notes[*at]);
+        for hit in &mut note.hits {
+            hit.score = score.0;
+            hit.mtime = mtime;
+        }
+    }
+    SearchResults {
+        hits: found.notes.into_iter().flat_map(|n| n.2.hits).collect(),
+        total: found.total,
+        cancelled: false,
+    }
 }
 
 /// File mtime in ms since the Unix epoch, 0 when unavailable.
@@ -75,18 +161,6 @@ fn mtime_ms(path: &Path) -> u64 {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as u64)
-}
-
-/// Is `line` an ATX heading? 1-6 leading `#` followed by a space/tab or the
-/// line end. `#tag notes` (no space, 1 hash but immediately a letter) is not a
-/// heading; `####### x` (7 hashes) is not either.
-fn is_atx_heading(line: &str) -> bool {
-    let hashes = line.chars().take_while(|&c| c == '#').count();
-    if !(1..=6).contains(&hashes) {
-        return false;
-    }
-    // `#` is one byte, so the char count equals the byte offset.
-    matches!(line[hashes..].chars().next(), None | Some(' ') | Some('\t'))
 }
 
 /// Read a vault-relative file's text only when it is a regular file within
@@ -102,274 +176,6 @@ pub(super) fn read_capped_text(path: &Path, max_bytes: u64) -> Option<String> {
     }
 }
 
-/// Scan one file against the query; return all hits.
-fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<SearchHit> {
-    // ── Path/file filter (short-circuit before reading) ──────────────
-    if let Some(ref path_filter) = query.path {
-        if !fold(rel_path).contains(&fold(path_filter)) {
-            return vec![];
-        }
-    }
-    if let Some(ref file_filter) = query.file {
-        let basename = abs_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !fold(basename).contains(&fold(file_filter)) {
-            return vec![];
-        }
-    }
-
-    // ── Read file ────────────────────────────────────────────────────
-    let Some(content) = read_capped_text(abs_path, crate::fsio::MAX_TEXT_FILE_SIZE) else {
-        return vec![];
-    };
-
-    let mut hits: Vec<SearchHit> = Vec::new();
-
-    // ── Frontmatter property matching ────────────────────────────────
-    if !query.properties.is_empty() {
-        let fm = extract_frontmatter(&content);
-        for pred in &query.properties {
-            // The query's key is lowercased. A note may hold both `Status` and
-            // `status`; either one may match.
-            let matched = fm.iter().flatten().any(|(key, val)| {
-                key.to_lowercase() == pred.key
-                    && match &pred.value {
-                        None => true, // key exists
-                        Some(expected) => fold(val) == fold(expected),
-                    }
-            });
-            if matched {
-                hits.push(SearchHit {
-                    rel_path: rel_path.to_owned(),
-                    line_no: 0,
-                    snippet: format!("[{}] match in frontmatter", pred.key),
-                    matched_operator: "property".to_owned(),
-                    score: 0,
-                    mtime: 0,
-                });
-            } else {
-                // Property predicate not met: this file is excluded entirely.
-                return vec![];
-            }
-        }
-    }
-
-    // ── Tag matching ─────────────────────────────────────────────────
-    if let Some(ref tag_filter) = query.tag {
-        let wanted = fold(tag_filter);
-        // `work` also finds the nested `work/x`, not `workshop`.
-        let is_match = |tag: &String| {
-            fold(tag)
-                .strip_prefix(&wanted)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        };
-        let in_body = crate::parse::extract(&content).tags.iter().any(is_match);
-        if !in_body && !frontmatter_tags(&content).iter().any(is_match) {
-            return vec![];
-        }
-        // Find the line that has the tag for the snippet. A tag that is only
-        // in the frontmatter is on no line and gives a file-level hit.
-        if let Some((ln, line_text)) = content
-            .lines()
-            .enumerate()
-            .filter(|_| in_body)
-            .find(|(_, l)| crate::parse::extract(l).tags.iter().any(is_match))
-        {
-            hits.push(SearchHit {
-                rel_path: rel_path.to_owned(),
-                line_no: ln + 1,
-                snippet: line_text.trim().to_owned(),
-                matched_operator: "tag".to_owned(),
-                score: 0,
-                mtime: 0,
-            });
-        } else {
-            hits.push(SearchHit {
-                rel_path: rel_path.to_owned(),
-                line_no: 0,
-                snippet: format!("#{}", tag_filter),
-                matched_operator: "tag".to_owned(),
-                score: 0,
-                mtime: 0,
-            });
-        }
-    }
-
-    // ── Content / line / section matching ────────────────────────────
-    let has_text = !query.terms.is_empty() || !query.regexes.is_empty();
-    if has_text || query.line.is_some() || query.section.is_some() {
-        let lines: Vec<&str> = content.lines().collect();
-        // Track current section heading.
-        let mut current_section: Option<String> = None;
-        let section_filter = query.section.as_ref().map(|s| fold(s));
-        // #20: track fenced code so a `# comment` inside a code block isn't
-        // mistaken for a section heading. (Term matching still runs inside code
-        // blocks — searching code content is intentional, matching Obsidian.)
-        let mut in_fence = false;
-
-        for (idx, line_text) in lines.iter().enumerate() {
-            let line_no = idx + 1; // 1-based
-
-            let ls = line_text.trim_start();
-            if ls.starts_with("```") || ls.starts_with("~~~") {
-                in_fence = !in_fence;
-            }
-
-            // Update section tracker. #20: an ATX heading is 1-6 `#` followed by
-            // a space (or line end); `#tag notes` is NOT a heading.
-            if !in_fence && is_atx_heading(line_text) {
-                let heading = line_text.trim_start_matches('#').trim().to_owned();
-                current_section = Some(heading);
-            }
-
-            // ── line: filter ─────────────────────────────────────────
-            if let Some(target_line) = query.line {
-                if line_no != target_line {
-                    continue;
-                }
-            }
-
-            // ── section: filter ──────────────────────────────────────
-            if let Some(ref sf) = section_filter {
-                let in_section = current_section
-                    .as_ref()
-                    .map(|s| fold(s).contains(sf.as_str()))
-                    .unwrap_or(false);
-                if !in_section {
-                    continue;
-                }
-            }
-
-            // ── term content match ────────────────────────────────────
-            if has_text {
-                // Accent/case-folded on both sides: `cafe` finds `Café`,
-                // `lodz` finds `Łódź`, `strasse` finds `Straße`.
-                let line_lower = fold(line_text);
-                let lower = line_text.to_lowercase();
-                if query
-                    .terms
-                    .iter()
-                    .all(|t| line_lower.contains(fold(t).as_str()))
-                    // A blown step budget counts as no match.
-                    && query
-                        .regexes
-                        .iter()
-                        .all(|re| re.is_match(&lower).unwrap_or(false))
-                {
-                    hits.push(SearchHit {
-                        rel_path: rel_path.to_owned(),
-                        line_no,
-                        snippet: line_text.trim().to_owned(),
-                        matched_operator: "content".to_owned(),
-                        score: 0,
-                        mtime: 0,
-                    });
-                }
-            } else if query.line.is_some() || query.section.is_some() {
-                // line: or section: without terms: emit the line as a match.
-                hits.push(SearchHit {
-                    rel_path: rel_path.to_owned(),
-                    line_no,
-                    snippet: line_text.trim().to_owned(),
-                    matched_operator: if query.line.is_some() {
-                        "line"
-                    } else {
-                        "section"
-                    }
-                    .to_owned(),
-                    score: 0,
-                    mtime: 0,
-                });
-            }
-        }
-    }
-
-    // If only path:/file: operators were used (no other operators or terms),
-    // emit a file-level hit so the result appears.
-    let has_content_operators = has_text
-        || query.line.is_some()
-        || query.section.is_some()
-        || query.tag.is_some()
-        || !query.properties.is_empty();
-    if !has_content_operators && hits.is_empty() && (query.path.is_some() || query.file.is_some()) {
-        hits.push(SearchHit {
-            rel_path: rel_path.to_owned(),
-            line_no: 0,
-            snippet: String::new(),
-            matched_operator: if query.file.is_some() { "file" } else { "path" }.to_owned(),
-            score: 0,
-            mtime: 0,
-        });
-    }
-
-    // Bare terms that all occur in the file NAME count as a match even when no
-    // single line holds them (Obsidian matches file names too). Skipped under
-    // line:/section: since those scope the match to specific lines.
-    if !query.terms.is_empty()
-        && query.regexes.is_empty()
-        && query.line.is_none()
-        && query.section.is_none()
-        && !hits.iter().any(|h| h.matched_operator == "content")
-    {
-        let base = abs_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let stem = fold(base.strip_suffix(".md").unwrap_or(base));
-        if query.terms.iter().all(|t| stem.contains(fold(t).as_str())) {
-            hits.push(SearchHit {
-                rel_path: rel_path.to_owned(),
-                line_no: 0,
-                snippet: String::new(),
-                matched_operator: "file".to_owned(),
-                score: 0,
-                mtime: 0,
-            });
-        }
-    }
-
-    // Operators combine: a tag or property hit does not stand in for the words,
-    // regex, line or section the query also asks for.
-    if (has_text || query.line.is_some() || query.section.is_some())
-        && !hits.iter().any(|h| {
-            matches!(
-                h.matched_operator.as_str(),
-                "content" | "line" | "section" | "file"
-            )
-        })
-    {
-        return vec![];
-    }
-
-    if !hits.is_empty() {
-        let mtime = mtime_ms(abs_path);
-        for h in &mut hits {
-            h.mtime = mtime;
-        }
-    }
-    hits
-}
-
 #[cfg(test)]
-mod heading_tests {
-    use super::{is_atx_heading, read_capped_text};
-
-    #[test]
-    fn atx_heading_requires_hash_space() {
-        assert!(is_atx_heading("# Title"));
-        assert!(is_atx_heading("### Deep"));
-        assert!(is_atx_heading("#")); // empty ATX heading
-        assert!(!is_atx_heading("#tag notes"));
-        assert!(!is_atx_heading("#tag"));
-        assert!(!is_atx_heading("####### too many"));
-        assert!(!is_atx_heading("no hash"));
-    }
-
-    #[test]
-    fn read_capped_text_skips_oversized_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let small = dir.path().join("small.md");
-        let large = dir.path().join("large.md");
-        std::fs::write(&small, "hello").unwrap();
-        std::fs::write(&large, "0123456789abcdef").unwrap();
-
-        assert_eq!(read_capped_text(&small, 10).as_deref(), Some("hello"));
-        assert_eq!(read_capped_text(&large, 10), None);
-    }
-}
+#[path = "engine_tests.rs"]
+mod tests;

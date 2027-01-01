@@ -50,7 +50,8 @@ fn open_fence(line: &str) -> Option<(u8, usize, usize)> {
 /// Byte offset just past a leading frontmatter block (0 if none).
 fn frontmatter_end(text: &str) -> usize {
     let mut lines = text.split_inclusive('\n');
-    if lines.next().map(|l| l.trim_end()) != Some("---") {
+    let first = lines.next().map(crate::parse::strip_bom);
+    if first.map(|l| l.trim_end()) != Some("---") {
         return 0;
     }
     let mut off = text.find('\n').map(|i| i + 1).unwrap_or(text.len());

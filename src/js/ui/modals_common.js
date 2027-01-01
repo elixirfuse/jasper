@@ -241,7 +241,7 @@ function showPromptDialog(message, defaultValue = '') {
 // (backlinks are per file), and so do attachments: the backlink index holds
 // notes and canvases only, so its 0 says nothing about an image. A failed
 // backlink lookup asks rather than guessing.
-async function _shouldUpdateLinksOnRename(rel, isFolder) {
+async function _shouldUpdateLinksOnRename(rel, newRel, isFolder) {
   const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
   if (cfg.auto_update_links === true) return true;
   const name = rel.split('/').pop();
@@ -253,7 +253,9 @@ async function _shouldUpdateLinksOnRename(rel, isFolder) {
       count = new Set((hits || []).map(h => h.source_path)).size;
     } catch (_) { /* unknown: ask */ }
   }
-  if (count === 0) return false;
+  // Nothing links here, so only the note's own links can change, and they only
+  // break when it leaves its folder.
+  if (count === 0) return rel.split('/').slice(0, -1).join('/') !== newRel.split('/').slice(0, -1).join('/');
   return window.confirm(I18n.t('dialog.update_links_prompt', { name, count: count == null ? '?' : count }));
 }
 

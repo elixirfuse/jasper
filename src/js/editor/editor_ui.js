@@ -83,7 +83,7 @@ function mountEditor(leafId, docText) {
     vim: state.vimMode,
     slashSuggest: typeof createSlashSuggestHooks === 'function' ? createSlashSuggestHooks(leafId) : null,
     onChange: (doc) => onEditorDocChange(leafId, doc),
-    onLinkClick: (href) => onEditorLinkClick(href),
+    onLinkClick: (href, opts) => onEditorLinkClick(href, opts),
     onTagClick: (tag) => {
       if (typeof _runVaultSearch === 'function') _runVaultSearch('tag:#' + tag);
     },
@@ -102,7 +102,7 @@ function mountEditor(leafId, docText) {
       ? (doc, rel) => api.parseLivePreview(doc, rel)
       : undefined,
     renderMarkdownFragment: (window.__TAURI__ && typeof api !== 'undefined' && typeof api.renderMarkdownFragment === 'function')
-      ? (md) => api.renderMarkdownFragment(md)
+      ? (md, rel) => api.renderMarkdownFragment(md, rel)
       : undefined,
     // Note embeds (live-preview NoteEmbedWidget): render a vault note to HTML.
     renderMarkdown: (window.__TAURI__ && typeof api !== 'undefined' && typeof api.renderMarkdown === 'function')
@@ -229,6 +229,13 @@ function applyEditorPrefs() {
   });
 }
 
+// Does a file other than `rel` have the name `base`?
+function _nameIsTaken(base, rel) {
+  const lower = base.toLowerCase();
+  return typeof VAULT !== 'undefined' && VAULT.some(n =>
+    n.type === 'file' && n.rel_path !== rel && String(n.name).toLowerCase() === lower);
+}
+
 // Build an internal link to vault file `targetRel` from note `sourceRel`,
 // honoring Settings > Files and links:
 //   use_wikilinks (default on): [[x]] vs [](x)
@@ -251,11 +258,11 @@ function formatInternalLink(targetRel, sourceRel, opts) {
     let i = 0;
     while (i < from.length && i < to.length - 1 && from[i] === to[i]) i++;
     path = [...Array(from.length - i).fill('..'), ...to.slice(i)].join('/');
+    // A bare name is looked for in the whole vault, and a file of that name
+    // closer to the root would win over the one beside this note.
+    if (!path.includes('/') && _nameIsTaken(base, targetRel)) path = './' + path;
   } else {
-    const lower = base.toLowerCase();
-    const clash = typeof VAULT !== 'undefined' && VAULT.some(n =>
-      n.type === 'file' && n.rel_path !== targetRel && String(n.name).toLowerCase() === lower);
-    path = clash ? targetRel : base;
+    path = _nameIsTaken(base, targetRel) ? targetRel : base;
   }
   if (wiki) {
     const shown = /\.md$/i.test(path) ? path.slice(0, -3) : path;
@@ -464,7 +471,9 @@ function _saveDelay(target) {
 // fallback ONLY for headless (no Tauri) or a transient IPC failure; when the
 // backend authoritatively returns null (no match), we respect that and no-op
 // rather than second-guessing it with the weaker scan.
-async function onEditorLinkClick(href) {
+// `opts.markdown`: `href` is the decoded path of a [text](path) link, which
+// looks in the note's own folder first.
+async function onEditorLinkClick(href, opts) {
   const target = href;
   if (/^https?:\/\//i.test(target)) {
     if (typeof isWebViewerEnabled === 'function' && isWebViewerEnabled()
@@ -486,7 +495,7 @@ async function onEditorLinkClick(href) {
     rel = _activeTab()?.path ?? null; // [[#Heading]]: the current note
   } else if (window.__TAURI__) {
     try {
-      rel = await api.resolveWikilink(base); // null = backend found no match
+      rel = await api.resolveWikilink(base, _activeTab()?.path, opts?.markdown); // null = backend found no match
     } catch (_) {
       rel = _resolveWikilinkLocal(base); // IPC failed: degrade, don't drop the click
     }

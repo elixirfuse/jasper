@@ -181,6 +181,7 @@ TRANSLATIONS["de"] = {
   "search.placeholder": "Suchen...",
   "search.type_to_search": "Tippen zum Suchen",
   "search.no_results": "Keine Ergebnisse",
+  "search.limited": "${shown} von ${total} Treffern werden angezeigt",
   "search.requires_tauri": "Die Suche erfordert die Tauri-Laufzeitumgebung.",
   "settings.tab_general": "Allgemein",
   "settings.tab_editor": "Editor",

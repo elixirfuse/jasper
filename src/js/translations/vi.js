@@ -181,6 +181,7 @@ TRANSLATIONS["vi"] = {
   "search.placeholder": "Tìm kiếm...",
   "search.type_to_search": "Nhập để tìm kiếm",
   "search.no_results": "Không có kết quả",
+  "search.limited": "Hiển thị ${shown} trong số ${total} kết quả khớp",
   "search.requires_tauri": "Tìm kiếm cần môi trường chạy Tauri.",
   "settings.tab_general": "Chung",
   "settings.tab_editor": "Trình soạn thảo",

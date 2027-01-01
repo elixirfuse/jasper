@@ -54,6 +54,8 @@ pub struct VaultSession {
     /// `run_mutation` and the watcher; keyed by root so a vault switch can't
     /// serve the previous vault's list.
     pub(crate) file_index: Arc<jasper_core::file_index::FileIndex>,
+    /// Number of the window's newest vault search; an older one stops.
+    pub(crate) search_seq: std::sync::atomic::AtomicU64,
     /// The process-wide registry/settings, shared by every session. Here so
     /// per-vault code can read the registry without a second handle.
     pub(crate) config: Arc<Mutex<GlobalConfig>>,
@@ -103,6 +105,7 @@ impl VaultSession {
             cache: Arc::new(RwLock::new(MetadataCache::default())),
             index: Arc::new(indexer::IndexStatus::default()),
             file_index: Arc::new(jasper_core::file_index::FileIndex::new()),
+            search_seq: Default::default(),
             config,
             mutator: Mutex::new(None),
             active_vault_config: Arc::new(Mutex::new(JsonMap::new())),

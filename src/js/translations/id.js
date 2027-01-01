@@ -181,6 +181,7 @@ TRANSLATIONS["id"] = {
   "search.placeholder": "Cari...",
   "search.type_to_search": "Ketik untuk mencari",
   "search.no_results": "Tidak ada hasil",
+  "search.limited": "Menampilkan ${shown} dari ${total} kecocokan",
   "search.requires_tauri": "Pencarian memerlukan runtime Tauri.",
   "settings.tab_general": "Umum",
   "settings.tab_editor": "Editor",

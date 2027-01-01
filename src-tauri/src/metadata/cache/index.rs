@@ -1,10 +1,9 @@
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::types::{BacklinkHit, FileMeta, LinkRef, MetadataCache};
+use super::scanned::{scan_file, scan_files};
+use super::types::{BacklinkHit, LinkRef, MetadataCache};
 use crate::fsio::{collect_indexable_files, VaultError};
-use crate::metadata::parser::{hex_encode, parse_one};
 use crate::metadata::resolver::LinkIndex;
 
 impl MetadataCache {
@@ -15,13 +14,15 @@ impl MetadataCache {
     /// O(N × total_links) (a full link-map rebuild after each of N files).
     pub fn build(root: &Path) -> Result<Self, VaultError> {
         let mut cache = Self::default();
+        let mut rels = Vec::new();
         for abs in collect_indexable_files(root) {
             let rel = abs
                 .strip_prefix(root)
-                .map_err(|_| VaultError::OutsideVault)?
-                .to_string_lossy()
-                .replace('\\', "/");
-            cache.index_path_no_recompute(root, &rel)?;
+                .map_err(|_| VaultError::OutsideVault)?;
+            rels.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+        for (rel, scanned) in rels.iter().zip(scan_files(root, &rels)) {
+            cache.store(rel, scanned?);
         }
         cache.recompute_links();
         Ok(cache)
@@ -161,80 +162,8 @@ impl MetadataCache {
     /// changed (the caller must `recompute_links`), `false` on a no-op
     /// short-circuit (unchanged file, or too large to index).
     pub fn index_path_no_recompute(&mut self, root: &Path, rel: &str) -> Result<bool, VaultError> {
-        let abs = crate::security::resolve_in_vault(root, rel)?;
-        // Stat first so an unchanged file short-circuits before the (far more
-        // expensive) read + hash + parse. `mtime`+`size` is the standard cheap
-        // change-fingerprint; a collision would need a same-size edit within the
-        // same filesystem mtime tick, which our own writes never produce (each
-        // atomic write bumps mtime). Watcher-driven external edits also move
-        // mtime. NotFound => the file was deleted, so drop it.
-        let fs_meta = match std::fs::metadata(&abs) {
-            Ok(m) if m.is_file() => m,
-            Ok(_) => {
-                return Ok(self.files.remove(rel).is_some());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(self.files.remove(rel).is_some());
-            }
-            Err(e) => return Err(VaultError::Io(e.to_string())),
-        };
-        let mtime = fs_meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let ctime = fs_meta
-            .created()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis())
-            .unwrap_or(mtime);
-        let size = fs_meta.len();
-        if let Some(prev) = self.files.get(rel) {
-            if prev.mtime == mtime && prev.size == size {
-                return Ok(false);
-            }
-        }
-        // Skip files too large for a reasonable markdown note — an
-        // accidental 8GB video in the vault shouldn't OOM the app.
-        const MAX_METADATA_FILE_SIZE: u64 = 10 * 1024 * 1024; // 10 MB
-        if size > MAX_METADATA_FILE_SIZE {
-            return Ok(false);
-        }
-
-        let content = match jasper_core::vault_io::read_regular_string_capped(
-            &abs,
-            MAX_METADATA_FILE_SIZE,
-            "metadata",
-        ) {
-            Ok(c) => c,
-            Err(VaultError::NotFound) | Err(VaultError::InvalidPath(_)) => {
-                return Ok(self.files.remove(rel).is_some());
-            }
-            Err(e) => return Err(e),
-        };
-
-        let mut hasher = Sha256::new();
-        hasher.update(content.as_bytes());
-        let hash = hex_encode(&hasher.finalize());
-
-        let parsed = if rel.to_ascii_lowercase().ends_with(".canvas") {
-            crate::metadata::parser::parse_canvas(&content)
-        } else {
-            parse_one(&content)
-        };
-        self.meta.insert(hash.clone(), parsed);
-        self.files.insert(
-            rel.to_owned(),
-            FileMeta {
-                mtime,
-                ctime,
-                size,
-                hash,
-            },
-        );
-        Ok(true)
+        let scanned = scan_file(root, rel, self.files.get(rel))?;
+        Ok(self.store(rel, scanned))
     }
 
     /// Drop a path from the cache (file deleted).

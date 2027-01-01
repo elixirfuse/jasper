@@ -180,6 +180,7 @@ TRANSLATIONS["pt"] = {
   "search.placeholder": "Buscar...",
   "search.type_to_search": "Digite para buscar",
   "search.no_results": "Nenhum resultado",
+  "search.limited": "Mostrando ${shown} de ${total} correspondências",
   "search.requires_tauri": "A busca requer o tempo de execução do Tauri.",
   "settings.tab_general": "Geral",
   "settings.tab_editor": "Editor",

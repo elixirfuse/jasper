@@ -18,17 +18,19 @@
 //! | Line where every term is a whole word              | +5 each, max 20   |
 //! | Proximity: best line's gap between terms           | up to +30         |
 //!
+//! A note whose terms are on different lines gets no points for its lines, so it
+//! comes after every note that has them together.
+//!
 //! Name > heading > body falls out of the magnitudes; the frequency caps keep
 //! one long note that repeats a word from outranking a precise title match.
 
-use super::engine::SearchHit;
 use crate::unicode_fold::fold;
 
 const NAME_EXACT: u32 = 1000;
 const NAME_PREFIX: u32 = 600;
 const NAME_ALL_TERMS: u32 = 300;
 const NAME_WORD_START: u32 = 40;
-const OPERATOR_HIT: u32 = 200;
+pub(super) const OPERATOR_HIT: u32 = 200;
 const HEADING_LINE: u32 = 80;
 const HEADING_CAP: u32 = 3;
 const BODY_LINE: u32 = 10;
@@ -38,37 +40,44 @@ const PROXIMITY_MAX: u32 = 30;
 /// Slack (folded chars between terms) at which the proximity bonus hits 0.
 const PROXIMITY_SLACK_ZERO: usize = 40;
 
-/// Score one file's hits. `folded_terms` are the query's bare terms, already
-/// folded. Pure: no IO, so it is unit-testable without a vault.
-pub fn score_file(rel_path: &str, hits: &[SearchHit], folded_terms: &[String]) -> u32 {
-    let mut score = name_score(rel_path, folded_terms);
+/// Points for the lines that hold every term, added up one line at a time.
+#[derive(Default)]
+pub(super) struct LineScore {
+    headings: u32,
+    bodies: u32,
+    whole: u32,
+    best_proximity: u32,
+}
 
-    if hits.iter().any(|h| h.matched_operator != "content") {
-        score += OPERATOR_HIT;
-    }
-
-    let (mut headings, mut bodies, mut whole) = (0u32, 0u32, 0u32);
-    let mut best_proximity = 0u32;
-    for h in hits.iter().filter(|h| h.matched_operator == "content") {
-        if is_heading(&h.snippet) {
-            headings += 1;
+impl LineScore {
+    /// Count `line`, with `folded` being the same line folded.
+    pub fn add(&mut self, line: &str, folded: &str, folded_terms: &[String]) {
+        if is_heading(line.trim()) {
+            self.headings += 1;
         } else {
-            bodies += 1;
+            self.bodies += 1;
         }
-        let line = fold(&h.snippet);
-        if !folded_terms.is_empty() && folded_terms.iter().all(|t| contains_word(&line, t)) {
-            whole += 1;
+        if self.whole < LINE_CAP
+            && !folded_terms.is_empty()
+            && folded_terms.iter().all(|t| contains_word(folded, t))
+        {
+            self.whole += 1;
         }
-        best_proximity = best_proximity.max(proximity(&line, folded_terms));
+        if self.best_proximity < PROXIMITY_MAX {
+            self.best_proximity = self.best_proximity.max(proximity(folded, folded_terms));
+        }
     }
-    score += headings.min(HEADING_CAP) * HEADING_LINE;
-    score += bodies.min(LINE_CAP) * BODY_LINE;
-    score += whole.min(LINE_CAP) * WHOLE_WORD_LINE;
-    score + best_proximity
+
+    pub fn points(&self) -> u32 {
+        self.headings.min(HEADING_CAP) * HEADING_LINE
+            + self.bodies.min(LINE_CAP) * BODY_LINE
+            + self.whole.min(LINE_CAP) * WHOLE_WORD_LINE
+            + self.best_proximity
+    }
 }
 
 /// File-name component: exact > prefix > all-terms-anywhere.
-fn name_score(rel_path: &str, folded_terms: &[String]) -> u32 {
+pub(super) fn name_score(rel_path: &str, folded_terms: &[String]) -> u32 {
     if folded_terms.is_empty() {
         return 0;
     }
@@ -131,7 +140,7 @@ fn word_start(hay: &str, needle: &str) -> bool {
 }
 
 /// `hay` contains `needle` delimited by non-alphanumeric boundaries.
-pub(super) fn contains_word(hay: &str, needle: &str) -> bool {
+fn contains_word(hay: &str, needle: &str) -> bool {
     hay.match_indices(needle).any(|(i, m)| {
         let before = hay[..i]
             .chars()
@@ -147,7 +156,19 @@ pub(super) fn contains_word(hay: &str, needle: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::engine::SearchHit;
     use super::*;
+
+    fn score_file(rel_path: &str, hits: &[SearchHit], folded_terms: &[String]) -> u32 {
+        let mut lines = LineScore::default();
+        let (content, other): (Vec<_>, Vec<_>) =
+            hits.iter().partition(|h| h.matched_operator == "content");
+        for h in content {
+            lines.add(&h.snippet, &fold(&h.snippet), folded_terms);
+        }
+        let operator = if other.is_empty() { 0 } else { OPERATOR_HIT };
+        name_score(rel_path, folded_terms) + operator + lines.points()
+    }
 
     fn hit(path: &str, snippet: &str, op: &str) -> SearchHit {
         SearchHit {

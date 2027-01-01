@@ -5,8 +5,8 @@ use std::ops::Range;
 #[path = "scanner_code.rs"]
 mod code;
 
-pub use code::code_ranges;
-use code::{fenced_blocks, CodeSpans};
+use code::CodeSpans;
+pub use code::{code_ranges, fenced_blocks};
 
 /// A `[[target]]` or `![[target]]` occurrence found outside code.
 pub struct LinkSpan<'a> {

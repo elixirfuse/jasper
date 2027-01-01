@@ -128,7 +128,9 @@ fn main() {
         ("search_none", "nosuchword"),
     ] {
         let parsed = parse_query(query);
-        measure(op, notes, runs, |_| search_vault(&root, &parsed).len());
+        measure(op, notes, runs, |_| {
+            search_vault(&root, &parsed, &[], &|| false).total
+        });
     }
     // Renames there and back, so every run rewrites the same notes.
     let other = "Folder 0/Hub renamed.md";

@@ -181,6 +181,7 @@ TRANSLATIONS["ko"] = {
   "search.placeholder": "검색...",
   "search.type_to_search": "검색어 입력",
   "search.no_results": "결과 없음",
+  "search.limited": "일치 항목 ${total}개 중 ${shown}개 표시",
   "search.requires_tauri": "검색에는 Tauri 런타임이 필요합니다.",
   "settings.tab_general": "일반",
   "settings.tab_editor": "편집기",

@@ -619,6 +619,12 @@
 .search-result-item:last-child { border-bottom: none; }
 .search-result-item:hover { background: var(--hover-bg); }
 
+.sr-limit {
+  padding: 6px 10px;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
+
 .sr-file {
   color: var(--text);
   font-weight: 500;

@@ -16,7 +16,7 @@ let _searchSeq = 0;
 // Result sort (Obsidian parity). 'relevance' keeps the backend order, which
 // is already ranked by search/rank.rs; the others regroup by file.
 let _searchSort = 'relevance';
-let _lastSearch = null; // { hits, query } of the last successful search
+let _lastSearch = null; // { hits, total, query } of the last successful search
 
 // Reorder hits by file per `mode`, keeping each file's lines together and in
 // document order. Unknown modes / 'relevance' return `hits` unchanged.
@@ -49,8 +49,9 @@ function _searchHighlightTerms(query) {
 
 // Render a SearchHit[] (or a plain string message) into #search-results.
 // Clicking a result calls openFileInEditor and scrolls to the matched line.
-// `query` (optional) highlights accent-folded term matches.
-function renderSearchResults(hitsOrMsg, query) {
+// `query` (optional) highlights accent-folded term matches. `total` (optional)
+// is how many hits the vault has: the backend sends only the best ones.
+function renderSearchResults(hitsOrMsg, query, total) {
   const container = $('search-results');
   if (!container) return;
 
@@ -111,6 +112,12 @@ function renderSearchResults(hitsOrMsg, query) {
     });
     container.appendChild(el);
   });
+  if (total > hits.length) {
+    const note = document.createElement('div');
+    note.className = 'sr-limit';
+    note.textContent = I18n.t('search.limited', { shown: hits.length, total });
+    container.prepend(note);
+  }
 }
 
 // Bind the search panel input and wire debounced backend calls.
@@ -136,7 +143,7 @@ function _bindSearchInput() {
     sortSel.value = _searchSort;
     sortSel.addEventListener('change', () => {
       _searchSort = sortSel.value;
-      if (_lastSearch) renderSearchResults(_lastSearch.hits, _lastSearch.query);
+      if (_lastSearch) renderSearchResults(_lastSearch.hits, _lastSearch.query, _lastSearch.total);
     });
   }
 
@@ -158,10 +165,12 @@ async function _runSearch(query) {
     return;
   }
   try {
-    const hits = await api.searchVault(query);
+    const { hits, total, cancelled } = await api.searchVault(query);
     if (seq !== _searchSeq) return;
-    _lastSearch = { hits, query };
-    renderSearchResults(hits, query);
+    // Commands can start out of order: an older search then stopped this one.
+    if (cancelled) return _runSearch(query);
+    _lastSearch = { hits, total, query };
+    renderSearchResults(hits, query, total);
   } catch (err) {
     if (seq !== _searchSeq) return;
     renderSearchResults('Search failed: ' + (err.message || err.code || String(err)));

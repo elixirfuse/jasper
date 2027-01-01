@@ -181,6 +181,7 @@ TRANSLATIONS["ja"] = {
   "search.placeholder": "検索...",
   "search.type_to_search": "入力して検索",
   "search.no_results": "結果なし",
+  "search.limited": "${total} 件中 ${shown} 件を表示",
   "search.requires_tauri": "検索には Tauri ランタイム環境が必要です。",
   "settings.tab_general": "一般",
   "settings.tab_editor": "エディタ",

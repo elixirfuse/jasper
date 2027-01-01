@@ -180,6 +180,7 @@ TRANSLATIONS["tr"] = {
   "search.placeholder": "Ara...",
   "search.type_to_search": "Aramak için yazın",
   "search.no_results": "Sonuç yok",
+  "search.limited": "${total} eşleşmeden ${shown} tanesi gösteriliyor",
   "search.requires_tauri": "Arama işlemi Tauri çalışma zamanı gerektirir.",
   "settings.tab_general": "Genel",
   "settings.tab_editor": "Editör",

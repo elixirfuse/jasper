@@ -220,7 +220,7 @@ window.__TAURI__ = {
     invoke(cmd, args) {
       _invocations.push({ cmd, args });
       if (cmd === 'search_vault') {
-        return Promise.resolve(MOCK_HITS);
+        return Promise.resolve({ hits: MOCK_HITS, total: 3, cancelled: false });
       }
       if (cmd === 'read_file') {
         return Promise.resolve('Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7 alpha\n');
@@ -410,15 +410,15 @@ window.__TAURI__ = {
   // Acceptance 1 + backend wiring: api.searchVault invokes search_vault command.
   // ─────────────────────────────────────────────────────────
   const beforeCount = _invocations.length;
-  const hits = await api.searchVault('alpha');
+  const { hits, total } = await api.searchVault('alpha');
   assert(
     'A1-api: api.searchVault invokes search_vault command',
     _invocations.some(inv => inv.cmd === 'search_vault' && inv.args.query === 'alpha'),
     `invocations after call: ${JSON.stringify(_invocations.slice(beforeCount))}`
   );
   assert(
-    'A1-api: api.searchVault resolves with hit array',
-    Array.isArray(hits) && hits.length === MOCK_HITS.length,
+    'A1-api: api.searchVault resolves with the hits and their total',
+    Array.isArray(hits) && hits.length === MOCK_HITS.length && total === 3,
     `hits: ${JSON.stringify(hits)}`
   );
 
@@ -429,7 +429,7 @@ window.__TAURI__ = {
     const pending = {};
     const realSearch = api.searchVault;
     api.searchVault = q => new Promise((resolve, reject) => { pending[q] = { resolve, reject }; });
-    const hit = name => [{ rel_path: name + '.md', line_no: 1, snippet: name }];
+    const hit = (name, more) => ({ hits: [{ rel_path: name + '.md', line_no: 1, snippet: name }], total: 1, cancelled: false, ...more });
     const shown = () => [...container.querySelectorAll('.search-result-item')].map(e => e.dataset.path).join();
     const flush = () => new Promise(r => setTimeout(r, 0));
 
@@ -447,6 +447,24 @@ window.__TAURI__ = {
     pending.a.reject({ message: 'late failure' });
     await flush();
     assert('nor does a late failure', shown() === 'new.md', container.textContent);
+
+    _runSearch('ab');
+    pending.ab.resolve({ hits: [], total: 0, cancelled: true });
+    await flush();
+    assert('a cancelled answer is not shown', shown() === 'new.md', container.textContent);
+    pending.ab.resolve(hit('again'));
+    await flush();
+    assert('the newest search is sent again when it was cancelled', shown() === 'again.md', container.textContent);
+
+    _runSearch('ab');
+    pending.ab.resolve(hit('new', { total: 4321 }));
+    await flush();
+    const limit = container.querySelector('.sr-limit');
+    assert('a cut answer says how many hits there are', limit && /\b1\b.*4321/.test(limit.textContent), container.textContent);
+    _runSearch('ab');
+    pending.ab.resolve(hit('new'));
+    await flush();
+    assert('a full answer does not', !container.querySelector('.sr-limit'), container.textContent);
 
     _bindSearchInput();
     _runSearch('a');

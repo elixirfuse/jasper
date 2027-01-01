@@ -181,6 +181,7 @@ TRANSLATIONS["es"] = {
   "search.placeholder": "Buscar...",
   "search.type_to_search": "Escriba para buscar",
   "search.no_results": "Sin resultados",
+  "search.limited": "Mostrando ${shown} de ${total} coincidencias",
   "search.requires_tauri": "La búsqueda requiere el entorno de ejecución de Tauri.",
   "settings.tab_general": "General",
   "settings.tab_editor": "Editor",

@@ -181,6 +181,7 @@ TRANSLATIONS["nl"] = {
   "search.placeholder": "Zoeken...",
   "search.type_to_search": "Typ om te zoeken",
   "search.no_results": "Geen resultaten",
+  "search.limited": "${shown} van ${total} overeenkomsten weergegeven",
   "search.requires_tauri": "Zoeken vereist de Tauri-runtime.",
   "settings.tab_general": "Algemeen",
   "settings.tab_editor": "Editor",

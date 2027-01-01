@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use super::helpers::{with_cache, with_cache_read, with_root};
 use jasper_core::link_resolver::LinkIndex;
 
+use crate::search::SearchResults;
 use crate::{metadata, parse, search, SearchHit, VaultError};
 
 /// One resolved link edge in the vault graph.
@@ -52,16 +53,18 @@ pub struct FileMetadataView {
     pub link_count: usize,
 }
 
-/// Search the open vault with a structured query string.
+/// Search the open vault with a structured query string. Stops the window's
+/// earlier search, which then answers `cancelled`.
 #[tauri::command]
-pub async fn search_vault(query: String, state: Session) -> Result<Vec<SearchHit>, VaultError> {
+pub async fn search_vault(query: String, state: Session) -> Result<SearchResults, VaultError> {
+    use std::sync::atomic::Ordering;
+    let mine = state.search_seq.fetch_add(1, Ordering::SeqCst) + 1;
     crate::commands::helpers::blocking(move || {
         let parsed = search::parse_query(&query);
         let excluded = excluded(&state);
+        let stop = || state.search_seq.load(Ordering::SeqCst) != mine;
         with_root(&state, |root| {
-            let mut hits = search::search_vault(root, &parsed);
-            hits.retain(|h| !search::is_excluded(&h.rel_path, &excluded));
-            Ok(hits)
+            Ok(search::search_vault(root, &parsed, &excluded, &stop))
         })
     })
     .await
@@ -189,9 +192,7 @@ pub async fn get_unlinked_mentions(
     crate::commands::helpers::blocking(move || {
         let excluded = excluded(&state);
         with_root(&state, |root| {
-            let mut hits = search::unlinked_mentions(root, &rel);
-            hits.retain(|h| !search::is_excluded(&h.rel_path, &excluded));
-            Ok(hits)
+            Ok(search::unlinked_mentions(root, &rel, &excluded))
         })
     })
     .await

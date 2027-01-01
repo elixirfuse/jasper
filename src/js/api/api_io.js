@@ -317,7 +317,8 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // Returns up to 200 ranked SearchHit objects for the given query string.
+  // Resolves to { hits, total, cancelled }: the ranked hits of the best notes, how
+  // many hits the vault has, and whether a newer search stopped this one.
   searchVault(query) {
     return window.__TAURI__.core.invoke('search_vault', { query })
       .catch(err => { throw _normaliseError(err); });

@@ -25,6 +25,7 @@ mod rewrite_forms_tests;
 mod tests;
 
 // Re-export public types and functions
+pub(crate) use cache::scan_files;
 pub use cache::types::{
     BlockCache, HeadingCache, ListItemCache, PosLoc, PosSpan, RichLinkCache, SectionCache, TagCache,
 };

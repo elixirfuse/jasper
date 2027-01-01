@@ -85,7 +85,7 @@ let VAULT = [
   { type: 'file', name: 'Łódź.md', rel_path: 'Łódź.md', depth: 0 },
 ];
 window.__TAURI__ = {};
-const api = { searchVault: async () => window.__hits };
+const api = { searchVault: async () => ({ hits: window.__hits, total: window.__hits.length, cancelled: false }) };
 </script>
 
 <script src="../js/core/text_fold.js"></script>

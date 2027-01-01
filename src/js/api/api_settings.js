@@ -120,6 +120,18 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Settings > General > Default app. Both resolve to
+  // { method, kinds: [{ id, is_default }] }, read from the system.
+  getDefaultAppStatus() {
+    return window.__TAURI__.core.invoke('get_default_app_status')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  makeDefaultApp() {
+    return window.__TAURI__.core.invoke('make_default_app')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Drain any CLI events resolved from this process's own cold-start argv
   // (a `jasper file=...` invocation that launched the app, before any
   // frontend listener could exist to receive a live `cli://...` event).

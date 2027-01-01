@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<!--
+  Headless acceptance test: Settings > General > Default app.
+  Run via Playwright (default-app-headless.spec.js).
+
+  Loads the REAL general panel, default_app.js, settings_ui.js,
+  events_settings.js and translations; only the two commands are stubbed.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Test: Default app</title>
+</head>
+<body>
+<script>
+'use strict';
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+function _cancelHotkeyCapture() {}
+function renderHotkeysPanel() {}
+function _bindHotkeysPanel() {}
+function _initCorePluginsPanel() {}
+function _initCommunityPluginsPanel() {}
+function _setVaultConfigKey() {}
+
+const toasts = [];
+function showToast(msg) { toasts.push(msg); }
+
+const state = {
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  settingsLoaded: true,
+  settings: { locale: 'en', theme: 'system' },
+  vaultConfig: null,
+};
+
+// What the system would answer, as default_app.rs serializes it.
+function systemStatus(method, markdown, canvas, base) {
+  return { method, kinds: [
+    { id: 'markdown', is_default: markdown },
+    { id: 'canvas', is_default: canvas },
+    { id: 'base', is_default: base },
+  ] };
+}
+let current = systemStatus('direct', false, false, null);
+let statusReads = 0;
+const makeCalls = [];
+let onMake = () => Promise.resolve(current);
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      if (cmd === 'get_default_app_status') { statusReads++; return Promise.resolve(current); }
+      if (cmd === 'make_default_app') { makeCalls.push(args); return onMake(); }
+      if (cmd === 'set_settings') return Promise.resolve();
+      return Promise.reject({ code: 'Unknown', message: 'unhandled cmd ' + cmd });
+    },
+  },
+};
+</script>
+
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_settings.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/settings_panels/settings_panels.js"></script>
+<script src="../js/settings_panels/general.js"></script>
+<script src="../js/settings_panels/settings_persistence.js"></script>
+<script src="../js/settings_panels/default_app.js"></script>
+<script src="../js/settings_panels/settings_ui.js"></script>
+<script src="../js/settings_panels/settings_search.js"></script>
+<script src="../js/core/events_settings.js"></script>
+
+<script>
+'use strict';
+const results = [];
+function assert(label, cond, detail) {
+  results.push({ pass: !!cond, label, detail: cond ? '' : String(detail ?? '') });
+}
+const settle = () => new Promise(r => setTimeout(r, 20));
+const text = id => $(id).textContent;
+const btn = () => $('setting-default-app');
+
+async function run() {
+  const html = await (await fetch('../index.html')).text();
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  assert('index.html loads default_app.js',
+    !!doc.querySelector('script[src="js/settings_panels/default_app.js"]'));
+  document.body.prepend(document.importNode(doc.getElementById('settings-modal'), true));
+  I18n.init('en');
+  bindSettingsEvents();
+
+  // ── Opening the panel only reads ──
+  openSettings('general');
+  await settle();
+  assert('shows the state of each type',
+    text('setting-default-app-status') === 'Markdown: another app · Canvas: another app · Base: unknown',
+    text('setting-default-app-status'));
+  assert('the button is offered', !btn().disabled);
+  assert('opening settings changes nothing', makeCalls.length === 0);
+
+  // ── The user keeps the other app for one type ──
+  let answer;
+  onMake = () => new Promise(r => { answer = r; });
+  btn().click();
+  btn().click();
+  await settle();
+  assert('one request at a time', makeCalls.length === 1, makeCalls.length);
+  assert('nothing is sent: types and app are fixed in Rust', makeCalls[0] === undefined, JSON.stringify(makeCalls));
+  await syncDefaultAppRow();
+  assert('a status read does not give the button back early', btn().disabled);
+  current = systemStatus('direct', true, false, true);
+  answer(current);
+  await settle();
+  assert('shows the real state afterwards',
+    text('setting-default-app-status') === 'Markdown: Jasper · Canvas: another app · Base: Jasper',
+    text('setting-default-app-status'));
+  assert('keeping another app is not reported as a failure',
+    toasts.length === 1 && toasts[0] === I18n.t('settings.general.default_app_kept'), toasts.join('|'));
+  assert('and can be asked again', !btn().disabled);
+
+  // ── All types ──
+  toasts.length = 0;
+  current = systemStatus('direct', true, true, true);
+  onMake = () => Promise.resolve(current);
+  btn().click();
+  await settle();
+  assert('success is confirmed', toasts.length === 1 && toasts[0] === I18n.t('settings.general.default_app_done'), toasts.join('|'));
+  assert('nothing left to ask for', btn().disabled);
+
+  // ── A failure ──
+  toasts.length = 0;
+  current = systemStatus('direct', false, false, false);
+  onMake = () => Promise.reject({ code: 'Io', message: 'xdg-mime missing' });
+  await syncDefaultAppRow();
+  btn().click();
+  await settle();
+  assert('a failure says why', toasts.length === 1 && toasts[0].includes('xdg-mime missing'), toasts.join('|'));
+  assert('a failure gives the button back', !btn().disabled);
+
+  // ── Windows: the user picks in the system's page ──
+  toasts.length = 0;
+  current = systemStatus('system_settings', false, false, false);
+  onMake = () => Promise.resolve(current);
+  await syncDefaultAppRow();
+  assert('Windows says what to pick', text('setting-default-app-hint') === I18n.t('settings.general.default_app_windows'));
+  btn().click();
+  await settle();
+  assert('opening the page claims no result', toasts.length === 0 && !btn().disabled, toasts.join('|'));
+  current = systemStatus('system_settings', true, true, true);
+  const before = statusReads;
+  window.dispatchEvent(new Event('focus'));
+  await settle();
+  assert('coming back reads the state again', statusReads === before + 1 && btn().disabled);
+  assert('the hint goes once it is done', text('setting-default-app-hint') === '');
+
+  // ── Copies that cannot be the default ──
+  for (const [method, key] of [['move_app', 'move'], ['not_installed', 'not_installed']]) {
+    current = systemStatus(method, false, false, false);
+    await syncDefaultAppRow();
+    assert(`${method}: explained, not offered`,
+      btn().disabled && text('setting-default-app-hint') === I18n.t('settings.general.default_app_' + key));
+  }
+
+  // ── Language switch ──
+  $('setting-locale').value = 'de';
+  $('setting-locale').dispatchEvent(new Event('change', { bubbles: true }));
+  await settle();
+  assert('the state follows the language',
+    text('setting-default-app-status').includes(TRANSLATIONS.de['settings.general.default_app_no'].split(': ')[1]),
+    text('setting-default-app-status'));
+
+  // ── Another panel: nothing to render into ──
+  selectSettingsTab('about-nothing');
+  await syncDefaultAppRow();
+
+  window.__TEST_DETAILS__ = results;
+  window.__TEST_RESULT__ = results.every(r => r.pass) ? 'PASS' : 'FAIL';
+}
+run().catch(err => {
+  assert('no exception', false, err.stack || err);
+  window.__TEST_DETAILS__ = results;
+  window.__TEST_RESULT__ = 'FAIL';
+});
+</script>
+</body>
+</html>

@@ -35,7 +35,7 @@
         "name": "Markdown",
         "description": "Markdown document",
         "role": "Editor",
-        "rank": "Alternate",
+        "rank": "Default",
         "mimeType": "text/markdown",
         "contentTypes": ["net.daringfireball.markdown"]
       },
@@ -60,6 +60,18 @@
           "identifier": "com.whit3rabbit.jasper.base",
           "conformsTo": ["public.plain-text"]
         }
+      },
+      {
+        "ext": [],
+        "name": "JSON Canvas",
+        "role": "Editor",
+        "contentTypes": ["md.obsidian.canvas"]
+      },
+      {
+        "ext": [],
+        "name": "Base",
+        "role": "Editor",
+        "contentTypes": ["md.obsidian.base"]
       }
     ],
     "icon": [

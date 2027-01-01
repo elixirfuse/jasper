@@ -7,6 +7,8 @@ pub mod config;
 /// "Open file from outside the vault" + OS file-association glue.
 /// `jasper://` deep links (OS-delivered + in-app link clicks).
 pub mod deep_link;
+/// Settings > General > Default app.
+pub mod default_app;
 /// Vault & note export commands (`jasper-export` engine).
 pub mod export;
 pub mod external_open;
@@ -91,6 +93,7 @@ pub use autostart::*;
 pub use bases::*;
 pub use config::*;
 pub use deep_link::*;
+pub use default_app::*;
 pub use export::*;
 pub use external_open::*;
 pub use folder_import::*;

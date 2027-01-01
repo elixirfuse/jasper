@@ -278,6 +278,7 @@ function _applySettingsToPanel() {
     api.getAutostart().then(on => { startupBox.checked = on === true; })
       .catch(err => console.warn('[settings] getAutostart failed:', err));
   }
+  if (typeof syncDefaultAppRow === 'function') syncDefaultAppRow();
   const localeSelect = $('setting-locale');
   if (localeSelect) localeSelect.value = (s && s.locale) || 'auto';
   // Date & time prefs (global). Empty/absent -> the Rust defaults.

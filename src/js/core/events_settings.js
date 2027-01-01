@@ -126,6 +126,7 @@ function bindSettingsEvents() {
       I18n.ensureLocale(nextLocale).then(() => {
         if (state.settings && state.settings.locale !== nextLocale) return;
         translateDOMTree(document.body);
+        if (typeof syncDefaultAppRow === 'function') syncDefaultAppRow();
         if (typeof syncPeriodicWeekStart === 'function') syncPeriodicWeekStart();
         if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
       });
@@ -307,6 +308,10 @@ function bindSettingsEvents() {
     }
     if (e.target.closest('#setting-install-update')) {
       if (typeof openPendingUpdateDialog === 'function') openPendingUpdateDialog();
+      return;
+    }
+    if (e.target.closest('#setting-default-app')) {
+      makeJasperDefault();
       return;
     }
     if (e.target.closest('#setting-import-obsidian')) {

@@ -387,6 +387,8 @@ pub fn run() {
             commands::list_periodic_notes,
             commands::set_locale_first_day,
             cli_server::register_cli,
+            commands::get_default_app_status,
+            commands::make_default_app,
             cli_server::take_pending_cli_events,
             commands::get_index_status,
             commands::get_startup_snapshot,

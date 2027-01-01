@@ -31,6 +31,8 @@ pub mod commands;
 mod config;
 /// `jasper://` deep-link parsing and validation (pure core).
 pub mod deep_link;
+/// Making Jasper the system's default app for its own file types.
+pub mod default_app;
 /// Per-session export slots and destination/import boundary validators.
 pub mod export_bridge;
 /// "Open file from outside the vault" + OS file-association routing (pure core).

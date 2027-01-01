@@ -78,6 +78,8 @@ xattr -dr com.apple.quarantine /Applications/jasper.app
 
 This skips Apple's check for this one app, so only do it for a copy you got from one of those two places. You may need to do it again after reinstalling or upgrading. Without Terminal: try to open Jasper once, then choose **Open Anyway** in System Settings > Privacy & Security.
 
+**Make Jasper the default app.** Settings > General > Default app shows what opens your `.md`, `.canvas` and `.base` files and has a button to switch them to Jasper. macOS may ask you to confirm each type. Windows lets only you change defaults, so the button opens the right Settings page. On Linux it covers Markdown only, and needs an installed package (not a bare AppImage).
+
 ### Build from source
 
 **Prerequisites:** [Rust](https://rustup.rs/), [Node.js](https://nodejs.org/) and the Tauri CLI (`cargo install tauri-cli`). Linux also needs the [Tauri system packages](https://v2.tauri.app/start/prerequisites/).

@@ -137,6 +137,17 @@ SETTINGS_PANELS.general = `
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-default-app-lbl" data-i18n-text="settings.general.default_app">Default app</div>
+        <div class="settings-item-desc" id="setting-default-app-desc" data-i18n-text="settings.general.default_app_desc">Open your notes in Jasper when you double-click them outside the app.</div>
+        <div class="settings-item-desc" id="setting-default-app-status" role="status"></div>
+        <div class="settings-item-desc" id="setting-default-app-hint"></div>
+      </div>
+      <div class="settings-item-control">
+        <button class="settings-btn" id="setting-default-app" data-i18n-text="settings.general.default_app_btn" aria-describedby="setting-default-app-desc setting-default-app-status setting-default-app-hint">Make Jasper the default</button>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
         <div class="settings-item-label" id="setting-obsidian-lbl" data-i18n-text="settings.general.obsidian">Import Obsidian settings</div>
         <div class="settings-item-desc" id="setting-obsidian-desc" data-i18n-text="settings.general.obsidian_desc">Copy settings, hotkeys and property types from this vault's .obsidian folder. Plugins and themes are not imported.</div>
       </div>
